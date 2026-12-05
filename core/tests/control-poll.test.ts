@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { parseDocument } from 'yaml';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { healthPath, readHealth } from '../src/control/health.js';
@@ -6,7 +7,7 @@ import { runPoll, type PollHost } from '../src/control/poll.js';
 import { setTrackerSleep, type TrackerFetch } from '../src/control/tracker.js';
 import { readRunEvents } from '../src/harness/runs.js';
 import { fakeGitlab, TOKEN_SENTINEL, writes, type FakeGitlab } from './control-fake.js';
-import { NOW, harness, issue, type Harness } from './control-harness.js';
+import { NOW, harness, hostNames, issue, type Harness } from './control-harness.js';
 
 /** Salud del poll (4.21–4.28, R-009–R-011, R-043): dobles de tracker y de Hermes; ningún servicio real. */
 
@@ -52,7 +53,13 @@ function flaky(gitlab: FakeGitlab): { fetch: TrackerFetch; down: { count: number
   return { fetch, down };
 }
 
-function host(jobs: string[] | null = ['ai-hub-control-poll']): PollHost & { calls: string[] } {
+/** Job del poll de este proyecto (named-hermes-profiles D3: `<perfil>-poll-<proyecto>` o `pollJob`). */
+async function job(): Promise<string> {
+  return (await hostNames(h.root)).job;
+}
+
+/** Host del poll con los jobs listados; por defecto, uno ajeno sin sonda (el circuito no se activa). */
+function host(jobs: string[] | null = ['otro-job']): PollHost & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
@@ -87,7 +94,7 @@ describe('salud del poll (4.21, R-009)', () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, '{ roto');
     const before = await fs.readFile(file);
-    const fake = host(['ai-hub-control-poll', 'ai-hub-control-poll-probe']);
+    const fake = host([await job(), `${await job()}-probe`]);
     const first = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: fake });
     const second = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: fake });
     expect(first.code).toBe(1);
@@ -120,7 +127,7 @@ describe('avisos de caída y recuperación (4.22, 4.23, 4.28, R-010)', () => {
   it('ocho fallos y un éxito: exactamente dos avisos (sin sonda no se pausa)', async () => {
     const gitlab = await consumer();
     const { fetch, down } = flaky(gitlab);
-    const fake = host(['ai-hub-control-poll']);
+    const fake = host([await job()]);
     const notices: string[] = [];
     for (let run = 0; run < 8; run += 1) {
       down.count = OUTAGE_GETS;
@@ -131,8 +138,8 @@ describe('avisos de caída y recuperación (4.22, 4.23, 4.28, R-010)', () => {
     const recovery = notices.filter((line) => line.includes('responde de nuevo'));
     expect(outage).toHaveLength(1);
     expect(recovery).toHaveLength(1);
-    expect(outage[0]).toContain('cron pause ai-hub-control-poll');
-    expect(outage[0]).toContain('cron resume ai-hub-control-poll');
+    expect(outage[0]).toContain(`cron pause ${await job()}`);
+    expect(outage[0]).toContain(`cron resume ${await job()}`);
     expect(fake.calls).toEqual([]);
   });
 
@@ -170,22 +177,52 @@ describe('avisos de caída y recuperación (4.22, 4.23, 4.28, R-010)', () => {
   });
 });
 
+describe('aviso único sin manifest.control (named-hermes-profiles 3.1)', () => {
+  it('dos ejecuciones sin el bloque: un aviso y exit 0, después silencio; ninguna llamada al tracker', async () => {
+    await h.consumer({ control: false });
+    const gitlab = fakeGitlab([issue(7, '001-alpha', 'ai::in-dev')]);
+    h.use(gitlab);
+    const first = await h.cli(['control', 'poll']);
+    expect(first.code, first.err).toBe(0);
+    expect(first.out).toContain('falta manifest.control');
+    expect(first.out).toContain('ai-hub control unenroll --yes');
+    const second = await h.cli(['control', 'poll']);
+    expect(second).toMatchObject({ code: 0, out: '' });
+    expect(gitlab.requests).toEqual([]);
+  });
+
+  it('cuando el bloque vuelve, el poll corre y una nueva ausencia vuelve a avisar', async () => {
+    const gitlab = await consumer();
+    const file = path.join(h.root, 'manifest.yaml');
+    const withControl = await fs.readFile(file, 'utf8');
+    const doc = parseDocument(withControl);
+    doc.delete('control');
+    const withoutControl = doc.toString();
+    await fs.writeFile(file, withoutControl);
+    expect((await runPoll(h.root, { now: NOW, host: host() })).lines.join('\n')).toContain('falta manifest.control');
+    await fs.writeFile(file, withControl);
+    expect(await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).toEqual({ code: 0, lines: [] });
+    await fs.writeFile(file, withoutControl);
+    expect((await runPoll(h.root, { now: NOW, host: host() })).lines.join('\n')).toContain('falta manifest.control');
+  });
+});
+
 describe('circuito con sonda independiente (4.24, R-011)', () => {
   it('cuatro fallos con sonda instalada pausan el job; la sonda lo reanuda tras leer bien y nunca aplica', async () => {
     const gitlab = await consumer();
     const { fetch, down } = flaky(gitlab);
-    const fake = host(['ai-hub-control-poll', 'ai-hub-control-poll-probe']);
+    const fake = host([await job(), `${await job()}-probe`]);
     for (let run = 0; run < 4; run += 1) {
       down.count = OUTAGE_GETS;
       await runPoll(h.root, { now: NOW, trackerFetch: fetch, host: fake });
     }
-    expect(fake.calls).toEqual(['pause ai-hub-control-poll']);
+    expect(fake.calls).toEqual([`pause ${await job()}`]);
     expect(await readHealth(h.root)).toMatchObject({ kind: 'ok', health: { phase: 'open', failures: 4 } });
     Object.assign(counts, { apply: 0, expire: 0 });
     const probe = await runPoll(h.root, { now: NOW, trackerFetch: fetch, host: fake, probe: true });
     // La sonda solo lee y actualiza la salud: ni aplica ni caduca.
     expect(counts).toEqual({ apply: 0, expire: 0 });
-    expect(fake.calls).toEqual(['pause ai-hub-control-poll', 'resume ai-hub-control-poll']);
+    expect(fake.calls).toEqual([`pause ${await job()}`, `resume ${await job()}`]);
     expect(probe.lines.join('\n')).toContain('responde de nuevo');
     expect(writes(gitlab.requests)).toEqual([]);
   });
@@ -193,7 +230,7 @@ describe('circuito con sonda independiente (4.24, R-011)', () => {
   it('cuatro fallos sin sonda: no pausa', async () => {
     const gitlab = await consumer();
     const { fetch, down } = flaky(gitlab);
-    const fake = host(['ai-hub-control-poll']);
+    const fake = host([await job()]);
     for (let run = 0; run < 4; run += 1) {
       down.count = OUTAGE_GETS;
       await runPoll(h.root, { now: NOW, trackerFetch: fetch, host: fake });

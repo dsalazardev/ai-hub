@@ -27,6 +27,9 @@ const BOOLEAN_FLAGS = new Set([
   'idea-editor',
   // control-onboarding D7: el token llega por stdin; el flag no lleva valor.
   'discord-token-stdin',
+  // named-hermes-profiles: booleanos de unenroll e init.
+  'legacy',
+  'advisor-pending',
 ]);
 
 export function parseArgs(argv: string[]): ParsedArgs {

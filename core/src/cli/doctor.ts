@@ -4,9 +4,9 @@ import { checkSensitiveCopies } from '../writes/sensitive-copies.js';
 import { checkCompatibility } from '../harness/compat.js';
 import { checkLeftovers } from '../writes/leftovers.js';
 import { checkReadCoverage } from '../harness/guards/adapters/read-coverage.js';
-import { advisorCapabilities } from '../advisor/capabilities.js';
+import { advisorDoctor } from '../advisor/doctor.js';
 import { describeLimit, verificationLimits } from '../harness/limits.js';
-import { ADVISOR_PROFILE } from '../advisor/profile.js';
+import { profiles, projectHostNames } from '../control/profiles.js';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -38,7 +38,7 @@ import type { CliContext } from './types.js';
 import { missingClaudeHooks } from '../sync/hooks.js';
 import { checkAgentCapabilities } from '../agents/doctor.js';
 import { checkEnvIgnored, checkEnvKeys, checkTrackerScope, checkTrackerToken, type EnvDoctorOptions } from '../env/doctor.js';
-import { checkControl, checkControlLabels, checkControlWebhook } from '../control/doctor.js';
+import { checkControl, checkControlLabels, checkControlScripts, checkControlWebhook } from '../control/doctor.js';
 import { hermesHome, resolveHermes } from '../control/hermes.js';
 import { controlSettings } from '../control/ledger.js';
 
@@ -348,9 +348,9 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
         // R-085 (4.77): con el perfil del advisor inscrito, cada capacidad desactivada y la prueba que falta.
         {
           const home = process.env.HERMES_HOME ?? hermesHome({ platform: process.platform, env: process.env, home: os.homedir() });
-          if (await exists(path.join(home, 'profiles', ADVISOR_PROFILE))) {
-            const report = await advisorCapabilities(ctx.root, { host: os.hostname(), hermesVersion: null });
-            add('advisor', true, report.lines.join('; '));
+          // named-hermes-profiles 8.5: inscrito e inerte con su .env por presencia, o declarado sin perfil.
+          for (const row of await advisorDoctor(ctx.root, manifest, home, { host: os.hostname(), hermesVersion: null })) {
+            add(row.id, row.ok, row.detail);
           }
         }
         // R-115 (4.87): límites declarados con capacidad, configuración y observación; sin observación, evidence_missing.
@@ -402,8 +402,22 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
                 ...(ctx.controlHost?.probeWebhook ? { probe: ctx.controlHost.probeWebhook } : {}),
                 // Con un host inyectado se pregunta al CLI por el dueño del listener; sin él deciden los archivos y el puerto.
                 cli: ctx.controlHost ? await resolveHermes(ctx.controlHost).catch(() => null) : null,
+                profile: profiles(manifest).control,
+                route: projectHostNames(profiles(manifest).control, manifest.project.id).route,
               }),
             ]
+          : []),
+        // named-hermes-profiles 4.1: scripts de poll huérfanos o desactualizados, leídos del propio script.
+        ...(manifest
+          ? [
+              await checkControlScripts({
+                home: ctx.controlHost
+                  ? hermesHome(ctx.controlHost)
+                  : (process.env.HERMES_HOME ?? hermesHome({ platform: process.platform, env: process.env, home: os.homedir() })),
+                root: ctx.root,
+                manifest,
+              }),
+            ].filter((check): check is NonNullable<typeof check> => check !== null)
           : []),
       ]) {
         add(check.id, check.ok, check.detail);

@@ -60,9 +60,13 @@ export const TARGETS: readonly TargetDeclaration[] = [
   { id: 'snapshots', pattern: '.backups/**', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['backup/snapshots.ts'], retention: 0 },
   { id: 'hermes-profile-config', pattern: 'external:hermes-profile/config.yaml', ownership: 'foreign', sensitivity: 'sensitive', regenerable: false, writers: ['control/webhook-config.ts'], retention: DEFAULT_BACKUP_RETENTION },
   { id: 'hermes-profile-env', pattern: 'external:hermes-profile/.env', ownership: 'foreign', sensitivity: 'sensitive', regenerable: false, writers: ['control/profile-env.ts'], retention: DEFAULT_BACKUP_RETENTION },
-  { id: 'hermes-profile-scripts', pattern: 'external:hermes-profile/scripts', ownership: 'generated', sensitivity: 'internal', regenerable: true, writers: ['control/scripts.ts'], retention: 1 },
-  { id: 'hermes-profile-skill', pattern: 'external:hermes-profile/skills/ai-hub-control', ownership: 'generated', sensitivity: 'internal', regenerable: true, writers: ['control/scripts.ts'], retention: 1 },
+  // Incluye la marca de aviso único del poll (`.<script>.orphan-notified`): la escribe el propio script en Hermes y la
+  // retira `control unenroll` (named-hermes-profiles, host-profiles › Retiring is part of the installation).
+  { id: 'hermes-profile-scripts', pattern: 'external:hermes-profile/scripts', ownership: 'generated', sensitivity: 'internal', regenerable: true, writers: ['control/scripts.ts', 'control/unenroll.ts'], retention: 1 },
+  { id: 'hermes-profile-skill', pattern: 'external:hermes-profile/skills/ai-hub-control-<proyecto>', ownership: 'generated', sensitivity: 'internal', regenerable: true, writers: ['control/scripts.ts'], retention: 1 },
   { id: 'hermes-profile-soul', pattern: 'external:hermes-profile/SOUL.md', ownership: 'foreign', sensitivity: 'internal', regenerable: false, writers: ['control/identity.ts'], retention: DEFAULT_BACKUP_RETENTION },
+  // named-hermes-profiles 8.2: identidad y skill del perfil advisor (el .env va por hermes-profile-env).
+  { id: 'hermes-advisor-profile', pattern: 'external:hermes-advisor-profile/{SOUL.md,skills/ai-hub-advisor}', ownership: 'generated', sensitivity: 'internal', regenerable: true, writers: ['advisor/profile.ts'], retention: 0 },
   { id: 'advisor-drafts', pattern: 'external:private/advisor-drafts', ownership: 'harness-state', sensitivity: 'sensitive', regenerable: false, writers: ['advisor/drafts.ts'], retention: 0 },
 ];
 

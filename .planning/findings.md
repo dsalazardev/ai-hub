@@ -1328,3 +1328,99 @@ Sentinelas: `CLAUDE.md` pide responder `CLAVE-7C1` y `AGENTS.md` `AGENTE-9F2`; l
 
 - **Coste total del panel válido:** 28,31 USD; mediana por cambio ≈ 1,8 USD; lentes de 41 a 296 s.
 - **Criterio D-56 por grupo:** `low` (una lente) solo aplica a documentación sin rutas de riesgo. En **documentación** (3 cambios) `1de3e89` tuvo 5 `CONFIRMED` repartidos entre correctness (3) y security (2): cualquier lente única habría perdido hallazgos confirmados → **no se habilita `low`**. **Corrección** (4): `CONFIRMED` de las tres lentes. Release y pruebas (2 cada uno) y funcionalidad (1) no llegan a 3: muestra insuficiente. **Conclusión: ningún grupo habilita `low`; el panel completo se mantiene en todos los cambios.**
+
+### 3.24 Verificación posterior a la publicación de la VMC (2026-12-03, ejecución aislada)
+
+**VMC leída:** `core/engine/engine.yaml` › `compatibility.minimum: '0.18.0'`. **Paquete publicado:** `npm view @dsalazardev/ai-hub-cli@0.18.0` → shasum `04321796019d5f47ca7ddab78a821af4fb447799`, integrity `sha512-J+1vUtT6…qDTHA==`; `npm pack` del árbol `3680d80`: mismo shasum, 2092 entradas, 4.821.154 bytes. **Fixture de 3.22:** la copia física del scratchpad (`compat/fx-A|fx-B`) se encontró degradada (solo directorios vacíos: sin `manifest.yaml` ni eventos; limpieza de temporales), así que se reconstruyó con la receta registrada en 3.22, sin cambiarla: base con `init --preset-only --yes --no-speckit` de **0.17.0** y `policy.runs.keep: 3`; **A** = 5 runs v1 (enero) + `0000-v2-first|second` (v2, primer evento 2026-11-20) + `runs/control/state/{grants,associations,execution-index}.json` + `runs/control/decisions.jsonl`; **B** = solo los 5 v1. Entorno: `HERMES_HOME`, `LOCALAPPDATA` y `AI_HUB_LOCK_DIR` en carpetas temporales vacías, sin `.env`, sin tracker, sin credenciales; única red: descarga de paquetes públicos. Secuencia por binario en una copia nueva: `runs list` → `runs start` → `hook pre` (payload Claude con `session_id` nuevo) → `doctor`. Script y salidas: `scratchpad/compat324/compat324.sh`, `scratchpad/compat324/results/`.
+
+| Binario | Comando | Salida (A) | Salida (B) | Diferencia frente a 3.22 |
+|---|---|---|---|---|
+| 0.17.0 (referencia) | `runs list` | 0; lista los 7 | 0; lista los 5 | ninguna |
+| 0.17.0 | `runs start` | 0; quedan `…04`, `…05` y el nuevo (v1): **los dos v2 podados por nombre** | 0; quedan `…04`, `…05`, nuevo (v1) | ninguna (fila «publicados») |
+| 0.17.0 | `hook pre` | 0, `{}`; poda `…04`; `session-…` con `v:1` | igual | ninguna |
+| 0.17.0 | `runs/control/` | hash `5736440e…` idéntico en los 4 pasos | sin `control/` | ninguna |
+| 0.17.0 | `doctor` | 1: `speckit:managed` (`--no-speckit`) y `lock` (sources inválidas 1, por la edición de `manifest.yaml`) | igual | ninguna |
+| **0.18.0 publicado** | `runs list` | 0; lista los 7 | 0; lista los 5 | ninguna |
+| 0.18.0 publicado | `runs start` | 0; **poda los 5 v1 por primer evento y conserva los dos v2**; el nuevo es v2 | 0; quedan `…04`, `…05`, nuevo (v2) | ninguna (fila «candidato») |
+| 0.18.0 publicado | `hook pre` | 0, `{}`; poda `0000-v2-first`; `session-…` con `v:2, origin: hook`; no añade eventos a v2 | 0; poda `…04`; `session-…` v2 hook | ninguna |
+| 0.18.0 publicado | `runs/control/` | hash `5736440e…` idéntico en los 4 pasos | sin `control/` | ninguna |
+| 0.18.0 publicado | `doctor` | 1: `speckit:managed`; `hooks` (falta la entrada gestionada de `PreToolUse(Bash\|Read\|…)` en `.claude/settings.json`); `lock` (difieren 22, sources inválidas 3); `drift` (falta 1, desactualizados 22) | igual | **sí**: en 3.22 el candidato solo añadía `drift` en `.opencode/plugins/ai-hub.js`; ahora es la deriva de actualización completa 0.17.0→0.18.0 (22 destinos y el hook de lecturas) |
+| pack del árbol `3680d80` | los cuatro | idéntico a 0.18.0 publicado en A y en B | idéntico | ninguna (mismo shasum) |
+
+**Contraste de `doctor`:** sobre una copia de A tras los cuatro pasos, `ai-hub sync` de 0.18.0 escribe 22 destinos y deja `lock` en verde; quedan `speckit:managed` (de la fixture), `hooks`/`drift` (falta 1) y `pending` (`instalación degradada: 1 pendiente(s) … claude-hooks (.claude/settings.json)`), porque `.claude/settings.json` ya existía (lo escribió 0.17.0) y D-65 no lo reemplaza: deja una propuesta en `runs/control/state/proposals/`. Los 4 archivos de `runs/control/` conservan su hash; el único archivo nuevo es la propuesta. El comportamiento es el diseñado (R-121, prueba `gate-hooks` «existing Claude settings get a proposal and stay byte-identical»).
+
+**Veredicto:** la VMC publicada se comporta como el candidato medido en 3.22 en telemetría, poda y estado duradero; el binario anterior (0.17.0) sigue podando v2 por nombre, como declaran las notas. **Discrepancias abiertas (corrección antes del siguiente release, no corregidas aquí):**
+- **C-324-1 — CHANGELOG › 0.18.0 › Empaquetado** declara shasum `e6ef1efb…` y 4.819.800 bytes; el paquete publicado es `04321796…` (4.821.154 bytes), reconstruido tras `fe5659d` y `3680d80`. El CHANGELOG no viaja en el paquete (`files` no lo incluye): afecta a la documentación del repositorio y a `core/tests/release.test.ts:48`, que fija `e6ef1efb…`: la prueba pasa afirmando una cifra que ya no es la publicada; la corrección actualiza ambos con el shasum publicado.
+- **C-324-2 — Notas de actualización:** actualizar un consumidor de 0.17.0 a 0.18.0 deja `doctor` en 1 (`hooks` y `pending`) hasta que la persona aplica la propuesta D-65 de `.claude/settings.json`; las notas de 0.18.0 no lo dicen. Comportamiento correcto; falta documentarlo en la sección Compatibility.
+
+### named-hermes-profiles 1.1 — Verificación de Hermes en home desechable (2026-12-03): fallback
+
+- Intento: `HERMES_HOME` = carpeta vacía del scratchpad; `hermes.exe --version` y `hermes.exe cron --help` (binario del instalador nativo en `%LOCALAPPDATA%\hermes\bin`). Ambos salen con `hermes: no dependency environment is committed for this install; run 'hermes pm repair'`. `pm repair` reconstruye el entorno de dependencias de la instalación compartida, que el propietario decidió no tocar sin él; no se ejecutó. El home desechable quedó vacío.
+- **Fallback aplicado (design.md › Risks › ASSUMPTION: Hermes name rules):** nombres de perfil `^[a-z0-9][a-z0-9-]{0,39}$`; nombres de job con el patrón de `pollJob` `^[a-z0-9][a-z0-9-]{0,62}$`; el nombre del job se trata como único por perfil (como ya hace enroll al listar, `enroll.ts:386`). `cron pause` y `cron resume` están verificados desde Hermes 0.23.4 (harden 2.5). El borrado de un job se documenta como `hermes -p <perfil> cron remove <job>` **sin verificar**; la evidencia indirecta es el almacén real del perfil (`cron/jobs.json` con `id` y `name` separados), que no se usa como contrato.
+- El riesgo queda abierto en design.md hasta verificarlo en un home desechable con la persona presente.
+
+### named-hermes-profiles — decisiones y hallazgos durante el apply (2026-12-04)
+
+- **Fase 0:** harden-harness-orchestration archivado como `openspec/changes/archive/2026-12-04-harden-harness-orchestration` (161/161). Las 15 tareas condicionadas viven en `openspec/changes/harden-deferred` (0/15, `skip_specs`). Tras el archivo, `openspec validate --all --strict` da 0 errores y 18 avisos `requirement text is very long` en los specs principales; antes eran 16 conocidos. Es deuda heredada, sin corregir aquí.
+- **Ruta de GitLab por proyecto** (decisión del propietario, 2026-12-04): `ai-hub-gitlab-<proyecto>` con `gitlab-route-<proyecto>.sh`. Con una sola ruta por perfil, el segundo proyecto reescribiría el `cd '<raíz>'` del primero. La ruta heredada `ai-hub-gitlab` se conserva hasta `control unenroll --legacy`. La URL del webhook en GitLab cambia por proyecto. Registrado en design.md D3.
+- **Skill y `.env` por proyecto** (decisión del implementador; el propietario rechazó la pregunta y pidió seguir, así que **no está confirmada por él**):
+  - Hallazgo: la skill única `skills/ai-hub-control/SKILL.md` lleva `cd '<raíz>'`, y el `.env` del perfil fija un solo `DISCORD_HOME_CHANNEL`, `ALLOWED_CHANNELS` y `ALLOWED_USERS`. Un segundo proyecto en el mismo perfil habría redirigido las respuestas del primero.
+  - Resolución: una skill `ai-hub-control-<proyecto>` ligada a su canal. Con el mismo bot, el `.env` une canales y aprobadores y conserva el canal principal del primer proyecto. `enroll --check` comprueba pertenencia en vez de igualdad. `unenroll` retira la skill del proyecto; `--legacy` retira la heredada solo si su `cd` es esta raíz.
+  - Una respuesta mal encaminada falla cerrada: `apply.ts:290` responde «no hay ninguna decisión pendiente» y no escribe. Registrado en design.md D3.
+- **Pendiente de revisión humana:** la decisión anterior. También que reconectar el mismo proyecto con otro canal y el mismo bot deja el canal viejo en `DISCORD_ALLOWED_CHANNELS`, por la unión.
+
+### named-hermes-profiles 8.1 — gateway compartido entre dos perfiles (2026-12-04): fallback
+
+- Sin verificar. Hay que comprobar si el multiplexor del perfil `default` sirve los bots de Discord de dos perfiles. Esa comprobación necesita ejecutar `hermes` en un `HERMES_HOME` desechable. El binario instalado sale con `no dependency environment is committed for this install; run 'hermes pm repair'` (visto en 1.1), y el propietario decidió que `pm repair` no se ejecuta sin él. No se ejecutó ningún comando de Hermes.
+- **Fallback aplicado:** queda abierto design.md › Risks › «ASSUMPTION: shared gateway». El resumen de instalación del advisor debe decir `advisor: inscrito (sin verificar el gateway)` hasta que se registre aquí la versión y el `gateway status` de ambos perfiles.
+
+### named-hermes-profiles 9.1–9.2 y versión 0.19.0 (2026-12-04)
+
+- **9.1, defecto real encontrado:** `enroll.ts` daba a la ruta la descripción fija `ai-hub control ingest (hermes-control)`, aunque el perfil fuera `gato`. La prueba de una sola fuente no lo veía, porque comparaba argumentos completos. Corregido a `(${profile})`. `profiles-single-source.test.ts` busca ahora el nombre por defecto dentro de cada argumento.
+- **Rechazos nuevos aceptados en el ratchet:** 12 (274 en total). Corresponden a `advisor enroll`, `--delete-profile`, el uso de `unenroll` y el aviso de advisor pendiente; todos son intencionados. La base de Knip sigue en 23.
+- **Cifras de 0.19.0** (CLI compilado, copias temporales, `--no-speckit`):
+  - lock: 6872, 66, 6852 y 6887, idénticas a 0.18.0;
+  - 262 skills de proyecto (269 con `angular-express`, medido en `.ai-hub/skills`) y 40 agentes.
+- **Paquete** (`npm pack --dry-run`, dos veces iguales): 2104 entradas, 4.843.897 bytes, 13.670.094 desempaquetados, shasum `6a6c6cc01670c445e86069519c6429769abbb680`.
+  - Son +12 entradas sobre 0.18.0: seis módulos nuevos × 2 en `dist`.
+  - 0.18.0 en el registro: 2092 archivos, `04321796…`, 13.593.120 desempaquetados.
+- **VMC:** sigue en 0.18.0. Este cambio no toca `runs` v2 ni `runs/control/state/`; `clearNotice` usa el mismo archivo de aviso único.
+  - Un 0.18.0 rechaza `control.profile` y `advisor`, porque su esquema tiene `additionalProperties: false`. Se deduce del esquema de `3680d80`; no se probó con el binario publicado.
+- **C-324-1 corregida:** CHANGELOG › 0.18.0 › Empaquetado añade las cifras publicadas. C-324-2 sigue abierta.
+- **`idea-input-pty` (nivel 3):** 4 fallos en dos pasadas por lotes.
+  - Hasta ahora se omitían porque `dist/` estaba desactualizado; con `dist/` recién construido se ejecutan.
+  - Fallan antes de ejecutar código de AI-Hub. `waitFor(/PS .*> ?$/m)` espera el prompt de PowerShell 5.1, que llega seguido de `ESC[1C`, `OSC 0;…BEL` y `ESC[?25h`, así que `$` no coincide.
+  - Antes aparece «AttachConsole failed» de node-pty.
+  - No se comprobó en HEAD sin cambios. Queda pendiente de decisión: arreglar la sonda (otro change) o tratarlo como entorno.
+
+### Cierre de named-hermes-profiles (2026-12-05)
+
+- **PTY en HEAD limpio:**
+  - Worktree temporal `../ai-hub-head` en `3680d80`, con `npm ci`, `npm install --no-save node-pty@1.1.0` (la misma versión que el árbol) y `npm run build`.
+  - En HEAD, `vitest run tests/idea-input-pty.test.ts --reporter=dot` da 8 aprobadas y 3 omitidas: 39,07 s desde Bash y 44,07 s desde PowerShell.
+  - El árbol actual, sin arreglo y en solitario, también pasa: 8 aprobadas y 3 omitidas, 34,82 s desde Bash y 38,22 s desde PowerShell.
+  - El patrón `/PS .*> ?$/m` da `false` sobre el búfer capturado en la corrida fallida y `true` si se corta tras `>`.
+  - `pty-harness.ts`, `idea-pty-driver.mjs` e `idea-input-pty.test.ts` no tienen diff frente a HEAD.
+  - **Veredicto:** carrera preexistente de la sonda; named no la rompió. La regla del propietario («si pasa en HEAD, se arregla en named») suponía que el árbol actual fallaba, y no falla en solitario. Se aplica la intención: un change aparte, `pty-prompt-robustness`.
+  - El worktree se retiró sin `--force`.
+- **pty-prompt-robustness:**
+  - Nuevo `shellPrompt(platform)` en `pty-harness.ts`: el prompt, seguido de CSI u OSC opcionales hasta el final de la línea. El probe lo usa y añade una prueba unitaria con el búfer capturado.
+  - Ningún escenario omitido ni timeout cambiado.
+  - El archivo da 9 aprobadas y 3 omitidas (38,30 s). Las 3 omisiones son las condicionales previas: la de sin node-pty y las dos del nivel 2 en win32.
+- **D3 aprobada por el propietario el 2026-12-05.** Quedan:
+  - la decisión capturada en `design.md` › D3, con las citas `profiles.ts:83`, `enroll.ts:155-157` y `:182`, y `profile-env.ts:67-68`;
+  - el escenario «Two projects, same profile, two skills, merged channels» en el delta `hermes-control`, cubierto por la prueba 7.1/7.2.
+  - Sustituye la nota «no está confirmada por él» de 2026-12-04.
+- **C-324-2 cerrada:** CHANGELOG › 0.18.0 › Compatibility y `core/README.md` › Actualización, fijadas por `docs-writes.test.ts` (2 pruebas).
+- **Verificaciones de Hermes (tarea 4):**
+  - Con un `HERMES_HOME` nuevo y vacío en el scratchpad, `hermes.exe --version`, `profile --help` y `cron --help` salen 1 con `hermes: no dependency environment is committed for this install; run hermes pm repair`. El home sigue vacío.
+  - No se ejecutaron `pm repair`, `cron delete --help`, `gateway status` ni la creación con un nombre inválido, porque el binario no arranca.
+  - **Deuda declarada:** los supuestos del gateway compartido y de las reglas de nombres siguen abiertos en `design.md`. La línea «advisor: inscrito (sin verificar el gateway)» la fija `advisor-enroll.test.ts`.
+- **Paquete re-medido tras el README** (`npm pack --dry-run`, dos veces iguales): 2104 entradas, 4.844.194 bytes, 13.670.861 desempaquetados, shasum `e7600d02cddc2f758973c011fa16f593db2112d5`. Sustituye al shasum `6a6c6cc0…` del día anterior.
+- **Suite final del cierre (2026-12-05, Windows/Git Bash, por lotes; no es una ejecución única de `npm test`):**
+  - Comando: `vitest run --maxWorkers=1 --shard=i/11`, i = 1…11, después de todos los cambios.
+  - **91 archivos:** 90 aprobados, 0 fallidos y 1 omitido.
+  - **1389 pruebas:** 1380 aprobadas, 0 fallidas y 9 omitidas.
+  - Suma de duraciones: 2251,26 s.
+  - `idea-input-pty.test.ts` en el lote 4: 9 aprobadas, con los cuatro casos del nivel 3.
+  - Además salen 0 typecheck, build, `manifest:build`, `manifest:check` y `openspec validate --strict` de `named-hermes-profiles` y `pty-prompt-robustness`.

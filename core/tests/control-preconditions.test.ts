@@ -4,7 +4,8 @@ import path from 'node:path';
 import { runEnroll, PROFILE } from '../src/control/enroll.js';
 import { diagnose } from '../src/cli/doctor.js';
 import { fakeHermes, noHermesHost, stepContext, type FakeHermes } from './control-onboarding-fake.js';
-import { harness, type Harness } from './control-harness.js';
+import { harness, hostNames, type Harness } from './control-harness.js';
+import type { ProjectHostNames } from '../src/control/profiles.js';
 
 /**
  * webhook-operativo 4.1 y 4.3: las precondiciones del enrolamiento salen como una etapa con código y causa redactada,
@@ -13,10 +14,13 @@ import { harness, type Harness } from './control-harness.js';
 
 let h: Harness;
 let hermes: FakeHermes;
+/** Nombres de este proyecto en el perfil de control (named-hermes-profiles D3). */
+let names: ProjectHostNames;
 
 beforeEach(async () => {
   h = await harness();
   await h.consumer();
+  names = await hostNames(h.root);
   hermes = await fakeHermes(h.root);
 });
 
@@ -51,7 +55,7 @@ describe('webhook-operativo 4.1 — preconditions are a stage, never a thrown er
     const text = outcome.lines.join('\n');
     expect(text).toContain('EACCES sonda');
     expect(text).not.toContain('stack');
-    expect([...hermes.crons]).toEqual(['ai-hub-control-poll']);
+    expect([...hermes.crons]).toEqual([names.job]);
   });
 
   it('control enroll --yes on the CLI never prints the generic error for a known precondition', async () => {

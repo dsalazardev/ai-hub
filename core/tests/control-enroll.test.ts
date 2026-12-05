@@ -4,7 +4,8 @@ import path from 'node:path';
 import { runEnroll, PROFILE } from '../src/control/enroll.js';
 import { HermesNotFoundError, HermesVersionError, hermesCandidates, hermesHome, resolveHermes, type ResolverHost } from '../src/control/hermes.js';
 import type { ProcessRunner, RunResult } from '../src/speckit/runner.js';
-import { harness, type Harness } from './control-harness.js';
+import { harness, hostNames, type Harness } from './control-harness.js';
+import type { ProjectHostNames } from '../src/control/profiles.js';
 
 /** hermes-control, fase 4: resolver de Hermes y enroll con un falso del CLI de Hermes. */
 
@@ -140,6 +141,8 @@ let hermesBin: string;
 let host: ResolverHost;
 let state: FakeHermesState;
 let profileDir: string;
+/** Nombres de este proyecto en el perfil de control (named-hermes-profiles D3). */
+let names: ProjectHostNames;
 
 function fakeHermes(home: string): ProcessRunner {
   return async (_command, args): Promise<RunResult> => {
@@ -183,6 +186,7 @@ function fakeHermes(home: string): ProcessRunner {
 beforeEach(async () => {
   h = await harness();
   await h.consumer();
+  names = await hostNames(h.root);
   const sandbox = path.join(h.root, 'sandbox');
   const windows = process.platform === 'win32';
   const env = windows ? { PATH: '', LOCALAPPDATA: sandbox } : { PATH: '' };
@@ -209,7 +213,7 @@ describe('fase 4 — control enroll (4.2, 4.3)', () => {
     const outcome = await runEnroll(h.root, { mode: 'dry-run', hermes: hermesBin, host });
     expect(outcome.code).toBe(0);
     const text = outcome.lines.join('\n');
-    for (const expected of [`Hermes 0.23.0 · ${hermesBin}`, `[crear]    perfil: hermes profile create ${PROFILE} --no-skills`, 'skill:', 'control-poll.sh', 'gitlab-route.sh', 'webhook: ai-hub-gitlab → discord', 'cron: ai-hub-control-poll', 'GitLab (Settings > Webhooks del proyecto):', path.join(profileDir, '.env')]) {
+    for (const expected of [`Hermes 0.23.0 · ${hermesBin}`, `[crear]    perfil: hermes profile create ${PROFILE} --no-skills`, 'skill:', names.script, names.routeScript, `webhook: ${names.route} → discord`, `cron: ${names.job}`, 'GitLab (Settings > Webhooks del proyecto):', path.join(profileDir, '.env')]) {
       expect(text, expected).toContain(expected);
     }
     expect(text).not.toMatch(/telegram|slack|signal|whatsapp/i);
@@ -223,14 +227,14 @@ describe('fase 4 — control enroll (4.2, 4.3)', () => {
     expect(creating(state.calls).map((args) => args.slice(0, 5).join(' '))).toEqual([
       `profile create ${PROFILE} --no-skills`,
       `-p ${PROFILE} cron create every 15m`,
-      `-p ${PROFILE} webhook subscribe ai-hub-gitlab`,
+      `-p ${PROFILE} webhook subscribe ${names.route}`,
     ]);
     expect(state.calls.flat()).not.toContain('--secret');
     const subscribe = state.calls.find((args) => args.includes('subscribe')) ?? [];
-    expect(subscribe).toEqual(expect.arrayContaining(['--events', 'Issue Hook,Merge Request Hook', '--deliver', 'discord', '--deliver-only', '--script', 'gitlab-route.sh']));
-    const skill = await fs.readFile(path.join(profileDir, 'skills', 'ai-hub-control', 'SKILL.md'), 'utf8');
+    expect(subscribe).toEqual(expect.arrayContaining(['--events', 'Issue Hook,Merge Request Hook', '--deliver', 'discord', '--deliver-only', '--script', names.routeScript]));
+    const skill = await fs.readFile(path.join(profileDir, 'skills', names.skill, 'SKILL.md'), 'utf8');
     expect(skill).toContain(`cd '${h.root.replace(/\\/g, '/')}'`);
-    expect(await fs.readFile(path.join(profileDir, 'scripts', 'control-poll.sh'), 'utf8')).not.toContain('__AI_HUB_REPO__');
+    expect(await fs.readFile(path.join(profileDir, 'scripts', names.script), 'utf8')).not.toContain('__AI_HUB_REPO__');
     expect(first.lines.join('\n')).not.toContain(WEBHOOK_SECRET_SENTINEL);
     state.calls = [];
     const second = await runEnroll(h.root, { mode: 'yes', hermes: hermesBin, host });
@@ -284,14 +288,14 @@ describe('fase 4 — perfil y credenciales de Discord (4.7, 4.8)', () => {
 });
 
 describe('scripts gestionados y job configurado (4.25, 4.26, R-011, R-013)', () => {
-  const pollFile = (): string => path.join(profileDir, 'scripts', 'control-poll.sh');
+  const pollFile = (): string => path.join(profileDir, 'scripts', names.script);
 
   it('un script gestionado antiguo: --check lo informa, --yes lo sustituye con copia y --check pasa después', async () => {
     expect((await runEnroll(h.root, { mode: 'yes', hermes: hermesBin, host })).code).toBe(0);
     const old = '#!/bin/sh\n# ai-hub-managed: control-poll.sh v=1\nnpx --no-install ai-hub control decide --online\n';
     await fs.writeFile(pollFile(), old);
     const before = await runEnroll(h.root, { mode: 'check', hermes: hermesBin, host });
-    expect(before.lines.join('\n')).toContain('control-poll.sh desactualizado');
+    expect(before.lines.join('\n')).toContain(`${names.script} desactualizado`);
     const updated = await runEnroll(h.root, { mode: 'yes', hermes: hermesBin, host });
     expect(updated.lines.join('\n')).toContain('desactualizado: se sustituye con copia previa');
     expect(await fs.readFile(pollFile(), 'utf8')).toContain('exec npx --no-install ai-hub control poll');
@@ -309,7 +313,7 @@ describe('scripts gestionados y job configurado (4.25, 4.26, R-011, R-013)', () 
     expect(await fs.readFile(pollFile(), 'utf8')).toBe(mine);
     await expect(fs.access(`${pollFile()}.pre-ai-hub`)).rejects.toThrow();
     const check = await runEnroll(h.root, { mode: 'check', hermes: hermesBin, host });
-    expect(check.lines.join('\n')).toContain('control-poll.sh no gestionado');
+    expect(check.lines.join('\n')).toContain(`${names.script} no gestionado`);
   });
 
   it('el job del poll toma su nombre de manifest.control.pollJob', async () => {
@@ -325,7 +329,7 @@ describe('scripts gestionados y job configurado (4.25, 4.26, R-011, R-013)', () 
 describe('skill gestionada (4.15, R-007)', () => {
   it('una instalación con la skill antigua recibe la que transporta las cuatro palabras, con copia previa', async () => {
     expect((await runEnroll(h.root, { mode: 'yes', hermes: hermesBin, host })).code).toBe(0);
-    const skill = path.join(profileDir, 'skills', 'ai-hub-control', 'SKILL.md');
+    const skill = path.join(profileDir, 'skills', names.skill, 'SKILL.md');
     const old = '---\nname: ai-hub-control\n---\n<!-- ai-hub-managed: SKILL.md v=1 -->\nKeep only the first three words for `aprobar`.\n';
     await fs.writeFile(skill, old);
     expect((await runEnroll(h.root, { mode: 'check', hermes: hermesBin, host })).lines.join('\n')).toContain('desactualizada');

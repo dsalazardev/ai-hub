@@ -13,6 +13,7 @@ import { cmdLocks } from './locks.js';
 import { cmdCaptures } from './captures.js';
 import { cmdOrchestrate } from './orchestrate.js';
 import { cmdControl } from '../control/cli.js';
+import { cmdAdvisor } from '../advisor/cli.js';
 import { cmdReview } from '../review/consolidate.js';
 import { cmdAdopt } from '../adopt/convert.js';
 import { cmdSeal } from './seal.js';
@@ -169,6 +170,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   orchestrate: { summary: 'Runner de harnesses: discover informa el estado sin credenciales; run ejecuta una concesión aprobada', handler: cmdOrchestrate },
   captures: { summary: 'Lista o libera capturas de escrituras externas detectadas (list|release --yes)', handler: cmdCaptures },
   control: { summary: 'Plano de control: tick --dry-run propone; decide, ingest, apply, expire y enroll (hermes-control)', handler: cmdControl },
+  advisor: { summary: 'advisor enroll: inscribe o completa el perfil del advisor (inerte); --check solo lee, --dry-run no escribe', handler: cmdAdvisor },
   review: { summary: 'review consolidate <informes…>: consolida el panel por stdout', handler: cmdReview },
   seal: { summary: 'seal review --verdict <V>: liga el veredicto de revisión al diff real', handler: cmdSeal },
   adopt: { summary: 'Adopta un arnés heredado por fases (--dry-run primero)', handler: cmdAdopt },

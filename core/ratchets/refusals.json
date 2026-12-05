@@ -20,6 +20,41 @@
     "template": "el manifiesto MCP heredado no es un objeto YAML"
   },
   {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "--discord-token no se admite: el token del bot se lee solo de la entrada estándar con --discord-token-stdin"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: {}"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: {} (no se escribió nada)"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: ese token es el bot del perfil \"{}\"; el advisor {} necesita su propio bot (no se escribió nada)"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: falta manifest.control con canal y aprobadores; conecta primero el plano de control (ai-hub init o ai-hub control enroll). No se escribió nada."
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: sin terminal, el token entra solo con --discord-token-stdin; no se escribió nada {}"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: sin token no se crea el advisor; no se escribió nada"
+  },
+  {
     "file": "advisor/client.ts",
     "emitter": "throw AdvisorClientError",
     "template": "{} {} está fuera de la allowlist del advisor; no se envía"
@@ -88,6 +123,11 @@
     "file": "advisor/drafts.ts",
     "emitter": "throw DraftError",
     "template": "sin almacenamiento privado validado no se guardan borradores ({}): {}"
+  },
+  {
+    "file": "advisor/enroll.ts",
+    "emitter": "throw Error",
+    "template": "manifest.yaml {}; no se puede declarar manifest.advisor"
   },
   {
     "file": "ci/templates.ts",
@@ -602,6 +642,16 @@
   {
     "file": "control/cli.ts",
     "emitter": "io.err",
+    "template": "--delete-profile admite control o advisor (separados por comas) {}"
+  },
+  {
+    "file": "control/cli.ts",
+    "emitter": "io.err",
+    "template": "--delete-profile pide una confirmación por perfil y necesita una terminal; no se borró nada"
+  },
+  {
+    "file": "control/cli.ts",
+    "emitter": "io.err",
     "template": "--verify-message no está disponible: el endpoint de Discord para releer el mensaje no está verificado (PENDIENTE). La aprobación se valida con la gramática, el hash de la decisión y manifest.control.approvers."
   },
   {
@@ -673,6 +723,11 @@
     "file": "control/onboard-step.ts",
     "emitter": "io.err",
     "template": "--discord-token-stdin: la entrada estándar está vacía; no se escribió nada"
+  },
+  {
+    "file": "control/onboard-step.ts",
+    "emitter": "io.err",
+    "template": "advisor: pendiente; el plano de control no terminó. Después: {}"
   },
   {
     "file": "control/onboard-step.ts",
@@ -853,6 +908,11 @@
     "file": "control/tracker.ts",
     "emitter": "throw TrackerError",
     "template": "lectura incompleta: página llena sin cabeceras de paginación (GET {})"
+  },
+  {
+    "file": "control/unenroll.ts",
+    "emitter": "return code 2",
+    "template": "unenroll: {}"
   },
   {
     "file": "control/webhook-config.ts",

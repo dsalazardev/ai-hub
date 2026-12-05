@@ -13,17 +13,21 @@ import {
   treeHash,
   type FakeHermes,
 } from './control-onboarding-fake.js';
-import { harness, type Harness } from './control-harness.js';
+import { harness, hostNames, type Harness } from './control-harness.js';
+import type { ProjectHostNames } from '../src/control/profiles.js';
 
 /** init-fiabilidad 8.8: perfil completo, solo lectura, componentes y causa accionable. */
 
 let h: Harness;
 let hermes: FakeHermes;
+/** Nombres de este proyecto en el perfil de control (named-hermes-profiles D3). */
+let names: ProjectHostNames;
 
 beforeEach(async () => {
   h = await harness();
   await h.consumer();
   hermes = await fakeHermes(h.root);
+  names = await hostNames(h.root);
 });
 
 afterEach(async () => {
@@ -87,7 +91,7 @@ describe('init-fiabilidad 8.8 — enroll --check completo', () => {
     const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
     expect(outcome.code).toBe(1);
     expect(outcome.stage).toBe('webhook-route');
-    expect(outcome.lines.join('\n')).toContain('[FAIL] ruta: ai-hub-gitlab');
+    expect(outcome.lines.join('\n')).toContain(`[FAIL] ruta: ${names.route}`);
     expect(outcome.action).toBe('ai-hub control enroll --yes');
   });
 
@@ -139,7 +143,7 @@ describe('fabrica-verificable 1.3 — el check decide por la evidencia del dueñ
     // El store del dueño del listener, tal como lo escribe Hermes: la ruta ligada al perfil de control, con su secreto.
     await fs.writeFile(
       path.join(hermes.home, 'webhook_subscriptions.json'),
-      JSON.stringify({ 'ai-hub-gitlab': { profile: PROFILE, events: ['Issue Hook', 'Merge Request Hook'], secret: STORE_SECRET, script: 'gitlab-route.sh' } }),
+      JSON.stringify({ [names.route]: { profile: PROFILE, events: ['Issue Hook', 'Merge Request Hook'], secret: STORE_SECRET, script: names.routeScript } }),
     );
   }
 
@@ -151,7 +155,7 @@ describe('fabrica-verificable 1.3 — el check decide por la evidencia del dueñ
     const text = outcome.lines.join('\n');
     expect(outcome.code, text).toBe(0);
     expect(text).toContain('[OK] webhook: plataforma habilitada y escuchando en 127.0.0.1:8644');
-    expect(text).toContain('[OK] ruta: ai-hub-gitlab');
+    expect(text).toContain(`[OK] ruta: ${names.route}`);
     expect(text).toMatch(/listener: dueño "default" \(según /);
     expect(text).toMatch(/aviso: .*webhook list/);
     expect(text).not.toContain('[FAIL]');
@@ -166,7 +170,7 @@ describe('fabrica-verificable 1.3 — el check decide por la evidencia del dueñ
     const text = outcome.lines.join('\n');
     expect(outcome.code, text).toBe(0);
     expect(text).toContain('[OK] webhook');
-    expect(text).toContain('[OK] ruta: ai-hub-gitlab');
+    expect(text).toContain(`[OK] ruta: ${names.route}`);
     expect(text).toMatch(/listener: dueño "default" \(según la evidencia/);
   });
 
@@ -178,7 +182,7 @@ describe('fabrica-verificable 1.3 — el check decide por la evidencia del dueñ
     expect(outcome.code).toBe(1);
     expect(text).toContain('declarado pero no escucha');
     expect(text).toContain('--check --wait');
-    expect(text).toContain('[OK] ruta: ai-hub-gitlab');
+    expect(text).toContain(`[OK] ruta: ${names.route}`);
   });
 
   it('--check --wait waits read-only, and --wait without --check or with a bad value exits 2', async () => {

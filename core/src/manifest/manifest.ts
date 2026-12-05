@@ -5,6 +5,7 @@ import { PACKAGE_NAME } from '../package-info.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ajv } from 'ajv';
+import { profileNameProblem, profiles } from '../control/profiles.js';
 import { parse } from 'yaml';
 import { ENGINE_COUNTS, ENGINE_SKILLS_DIR, loadEngine, type EngineManifest } from '../engine/engine.js';
 import { frontmatterString, splitFrontmatter } from '../frontmatter.js';
@@ -60,7 +61,9 @@ export interface ProjectManifest {
   /** Plano de control (hermes-control): aprobadores de Discord, TTL y política de expiración. */
   /** Entrega (R-068, R-069): opt-in; sin el bloque, `apply` no crea ramas ni worktrees. */
   delivery?: { branchPrefix?: string; base?: string };
-  control?: { approvers?: string[]; channelId?: string; ttlHours?: number; expire?: 'block' | 'notify'; pollMinutes?: number; pollJob?: string; labels?: { mode?: 'withhold' | 'unprotected' } };
+  control?: { profile?: string; approvers?: string[]; channelId?: string; ttlHours?: number; expire?: 'block' | 'notify'; pollMinutes?: number; pollJob?: string; labels?: { mode?: 'withhold' | 'unprotected' } };
+  /** Advisor (named-hermes-profiles): nombre del perfil y canal; los usuarios permitidos viven en el `.env` del perfil. */
+  advisor?: { profile?: string; channelId?: string };
   /** Modelo por destino y tier (A3); sin correspondencia, el host hereda el de la sesión. */
   agentModels?: Record<string, Record<string, string>>;
   /** Región reservada en el AGENTS.md raíz y en el de cada área (E2). */
@@ -227,6 +230,19 @@ export async function validateManifestData(
   }
   const errors: string[] = [];
   errors.push(...validateAreas(manifest.paths.areas, 'manifest.yaml'));
+  // named-hermes-profiles (host-profiles › A profile name is validated): reglas que JSON Schema no expresa.
+  if (manifest.control?.profile !== undefined || manifest.advisor?.profile !== undefined) {
+    const names = profiles(manifest);
+    for (const [field, name, other] of [
+      ['control.profile', names.control, undefined],
+      ['advisor.profile', names.advisor, names.control],
+    ] as const) {
+      const problem = profileNameProblem(name, other);
+      if (problem !== null) {
+        errors.push(`${field}: ${problem}`);
+      }
+    }
+  }
   const wip = manifest.policy.wip;
   if (wip !== undefined && wip > engine.policy_limits.wip) {
     errors.push(`policy.wip ${wip} supera el límite del motor (policy_limits.wip = ${engine.policy_limits.wip}); el proyecto solo puede bajarlo`);

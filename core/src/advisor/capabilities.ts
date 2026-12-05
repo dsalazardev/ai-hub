@@ -44,7 +44,7 @@ export async function advisorCapabilities(root: string, current: { host: string;
   const record = await readIsolation(root);
   let why: string;
   if (record === null) {
-    why = 'falta la verificación de aislamiento del perfil hermes-advisor (experimento 2.3 o frontera alternativa 2.8)';
+    why = 'falta la verificación de aislamiento del perfil del advisor (experimento 2.3 o frontera alternativa 2.8)';
   } else if (record.host !== current.host || record.hermesVersion !== current.hermesVersion) {
     why = `la verificación registrada es de ${record.host} con Hermes ${record.hermesVersion}; este host es ${current.host} con Hermes ${current.hermesVersion ?? 'desconocido'}`;
   } else {

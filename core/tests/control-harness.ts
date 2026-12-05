@@ -8,6 +8,8 @@ import { setControlDeps } from '../src/control/cli.js';
 import { CONTROL_DIR } from '../src/control/ledger.js';
 import { appendRunEvent } from '../src/harness/runs.js';
 import { fakeRunner } from './speckit-fake.js';
+import { loadManifestContext } from '../src/manifest/manifest.js';
+import { profiles, projectHostNames, type ProjectHostNames } from '../src/control/profiles.js';
 import { TOKEN_SENTINEL, type FakeGitlab, type FakeIssue } from './control-fake.js';
 
 /** Consumidor sintético para las fases 3–5 de hermes-control (mismo montaje que `control.test.ts`). */
@@ -102,3 +104,12 @@ export async function harness(options: { dirName?: string } = {}): Promise<Harne
 }
 
 export { TOKEN_SENTINEL };
+
+/**
+ * named-hermes-profiles D3: el script y el job de poll y la ruta de GitLab que la instalación da a ESTE proyecto, leídos
+ * del manifiesto como los lee el arnés (perfil de control, id del proyecto y `pollJob`).
+ */
+export async function hostNames(root: string): Promise<ProjectHostNames> {
+  const manifest = (await loadManifestContext(root)).manifest;
+  return projectHostNames(profiles(manifest).control, manifest.project.id, manifest.control?.pollJob);
+}

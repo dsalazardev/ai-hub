@@ -6,7 +6,7 @@ import { transactWrite } from '../writes/transaction.js';
 import { externalTarget } from '../writes/targets.js';
 
 /**
- * Identidad gestionada del perfil `hermes-control` (HC-04, HC-05, HC-09…HC-11): un bloque versionado con el hash
+ * Identidad gestionada del perfil de control (HC-04, HC-05, HC-09…HC-11): un bloque versionado con el hash
  * del cuerpo, regla de tres vías y copia protegida. Todo lo que queda fuera del bloque pertenece a la persona y se
  * conserva byte a byte.
  */
@@ -15,7 +15,8 @@ export const SOUL_BEGIN = '<!-- ai-hub:soul:begin';
 export const SOUL_END = '<!-- ai-hub:soul:end -->';
 /** SHA-256 del cuerpo de cada plantilla publicada (el actual primero). */
 // 4.16: se añade la plantilla con la gramática completa; la anterior sigue en el historial para actualizarse.
-export const SOUL_HISTORY: readonly string[] = ['d5169d2409f9b0a7fa8103b29304f6eb113e941c35381e00851c7e6a78771a74', '1e9f0c5273c45604c8aabadc9d25c790983c578768dadeaacede509834cd879f'];
+// named-hermes-profiles 6.1: la identidad nombra el papel (perfil de control), no el nombre del perfil.
+export const SOUL_HISTORY: readonly string[] = ['8bea2a1053e5558bc9065369bea7a26ee86b59f5b631bbb3b0d2a6b549f9ef91', 'd5169d2409f9b0a7fa8103b29304f6eb113e941c35381e00851c7e6a78771a74', '1e9f0c5273c45604c8aabadc9d25c790983c578768dadeaacede509834cd879f'];
 
 export type SoulState = 'present' | 'created' | 'updated' | 'pending';
 export type SoulStage = 'identity-before-backup' | 'identity-backup' | 'identity-block';
@@ -197,7 +198,7 @@ export async function inspectSoulIdentity(profileDir: string): Promise<SoulState
 export async function ensureSoulIdentity(
   profileDir: string,
   options: SoulOptions,
-  retakeAction = 'ai-hub init --yes --connect-hermes --discord-channel <id> --approver <id> --discord-token-stdin',
+  retakeAction = 'ai-hub init --yes --connect-hermes --advisor-pending --discord-channel <id> --approver <id> --discord-token-stdin',
 ): Promise<SoulOutcome> {
   const file = path.join(profileDir, 'SOUL.md');
   const template = await readTemplate('hermes/SOUL.md');

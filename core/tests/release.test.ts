@@ -26,26 +26,25 @@ async function currentSection(): Promise<{ version: string; date: string; body: 
   return { version: pkg.version, date: heading[1], body: changelog.slice(start, next < 0 ? undefined : next) };
 }
 
-describe('release 0.18.0 (harden-harness-orchestration)', () => {
-  it('bumps the package and names the runner, the measured harnesses, the tracker results and the compatibility floor', async () => {
+describe('release 0.19.0 (named-hermes-profiles)', () => {
+  it('bumps the package and names the profiles, the advisor, the per-project pair, unenroll, the floor and the measured tarball', async () => {
     const section = await currentSection();
-    expect(section.version).toBe('0.18.0');
-    expect(section.date).toBe('2026-11-24');
+    expect(section.version).toBe('0.19.0');
+    expect(section.date).toBe('2026-12-04');
     for (const term of [
-      'ai-hub orchestrate',
-      'manifest.runner.order',
-      'Claude Code 2.1.330 y Codex 0.172.0',
-      'ai-hub captures list|release',
-      'git ≥ 2.56.1',
-      'Hermes ≥ 0.23.4',
-      'Versión mínima compatible (VMC): 0.18.0',
-      'no está soportado',
-      '`If-Match` rechazado',
+      'manifest.control.profile',
+      'inscrito e inerte',
+      'ai-hub advisor enroll',
+      'ai-hub control unenroll',
+      '`--advisor-pending`',
+      'control-poll-<proyecto>.sh',
+      'Versión mínima compatible (VMC): sigue en 0.18.0',
+      'unenroll --legacy',
     ]) {
       expect(section.body).toContain(term);
     }
-    expect(section.body).toContain('2092 entradas');
-    expect(section.body).toContain('e6ef1efbbc370bd926e35ccab70317257e2a42bb');
+    expect(section.body).toContain('2104 entradas');
+    expect(section.body).toContain('e7600d02cddc2f758973c011fa16f593db2112d5');
   });
 
   // El ritual iguala versión y fixture: la comprobación de cifras es estricta, sin omisión.

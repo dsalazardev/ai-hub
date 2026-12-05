@@ -21,7 +21,7 @@ describe('webhook-operativo 3.3 — route secret rotation never puts a secret on
   it('SECURITY.md rotates with remove + subscribe without --secret, names both windows and why --secret is unsafe', async () => {
     const rotating = await section(path.join(CORE, 'SECURITY.md'), '## Rotating credentials');
     const row = rotating.split('\n').find((line) => line.startsWith('| Webhook secret')) ?? '';
-    expect(row).toContain('hermes webhook remove ai-hub-gitlab');
+    expect(row).toContain('hermes webhook remove ai-hub-gitlab-<project>');
     expect(row).toMatch(/subscribe[^|]*without `--secret`/);
     expect(row).not.toMatch(/--secret\s+</);
     expect(row).not.toMatch(/Re-subscribe the route in Hermes \(a new secret is generated\)/);
@@ -45,7 +45,7 @@ describe('webhook-operativo 4.4 — the control docs describe config.yaml, the l
   it('core/README.md no longer says enroll writes WEBHOOK_ENABLED/WEBHOOK_PORT and documents the new contract', async () => {
     const readme = await fs.readFile(path.join(CORE, 'README.md'), 'utf8');
     expect(readme).not.toMatch(/añade solo las\s+claves ausentes `WEBHOOK_ENABLED=true`/);
-    for (const expected of ['platforms.webhook', '--webhook-owner', '/p/hermes-control/webhooks/ai-hub-gitlab', 'GET /health', 'hermes gateway install', 'sesiones']) {
+    for (const expected of ['platforms.webhook', '--webhook-owner', '/p/hermes-control/webhooks/ai-hub-gitlab-<proyecto>', 'control-poll-<proyecto>.sh', 'el nombre visible del bot lo pone Discord', 'GET /health', 'hermes gateway install', 'sesiones']) {
       expect(readme, expected).toContain(expected);
     }
   });

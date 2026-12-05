@@ -90,7 +90,9 @@ describe('published package', () => {
     // +8 (4.ª medida): runner/{execution,process}, writes/replace y cli/captures × 2 en dist; lista de npm pack.
     // +6 (5.ª medida): runner/{discovery,orchestrate,host} × 2 en dist; lista de npm pack.
     // +2 (6.ª medida): cli/orchestrate × 2 en dist (`ai-hub orchestrate`, #11-C1); lista de npm pack.
-    expect(pkg.entryCount).toBe(2092);
+    // +12 (0.19.0, named-hermes-profiles): advisor/{cli,doctor,enroll} y control/{orphans,profiles,unenroll} × 2 en dist;
+    // npm pack --dry-run: 2104 entradas.
+    expect(pkg.entryCount).toBe(2104);
     expect(paths.some((file) => file.includes('upstream-watch'))).toBe(false);
     expect(paths).toContain('SECURITY.md');
     expect(paths).toEqual(expect.arrayContaining(['engine/templates/env.example', 'engine/templates/gitlab-ci.yml']));

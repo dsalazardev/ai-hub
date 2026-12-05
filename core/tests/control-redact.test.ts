@@ -56,7 +56,7 @@ afterEach(async () => {
   await h.dispose();
 });
 
-const CONNECT = ['--preset-only', '--yes', '--connect-hermes', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
+const CONNECT = ['--preset-only', '--yes', '--connect-hermes', '--advisor-pending', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
 
 async function connect() {
   const sink = { out: [] as string[], err: [] as string[] };

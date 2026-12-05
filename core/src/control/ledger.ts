@@ -3,6 +3,7 @@ import { projectLockPath, withLock } from '../harness/lock.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ProjectManifest } from '../manifest/manifest.js';
+import { pollJobName, profiles } from './profiles.js';
 
 /**
  * Registro de decisiones del plano de control: `.ai-hub/runs/control/decisions.jsonl` (ignorado por
@@ -68,7 +69,6 @@ export interface ControlSettings {
 
 export const DEFAULT_TTL_HOURS = 24;
 export const DEFAULT_POLL_MINUTES = 15;
-export const DEFAULT_POLL_JOB = 'ai-hub-control-poll';
 
 export function controlSettings(manifest: ProjectManifest): ControlSettings | null {
   const control = manifest.control;
@@ -81,7 +81,8 @@ export function controlSettings(manifest: ProjectManifest): ControlSettings | nu
     ttlHours: control.ttlHours ?? DEFAULT_TTL_HOURS,
     expire: control.expire ?? 'block',
     pollMinutes: control.pollMinutes ?? DEFAULT_POLL_MINUTES,
-    pollJob: control.pollJob ?? DEFAULT_POLL_JOB,
+    // named-hermes-profiles D3: un job por proyecto en el perfil de control; `pollJob` lo sustituye.
+    pollJob: control.pollJob ?? pollJobName(profiles(manifest).control, manifest.project.id),
   };
 }
 

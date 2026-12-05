@@ -258,7 +258,9 @@ describe('fase 4 — doctor y CLI de enroll (4.2, 4.4)', () => {
 describe('fase 3 — plantilla de la skill (3.8)', () => {
   it('only runs ai-hub control apply and relays its output', async () => {
     const text = await fs.readFile(path.join(TEMPLATES, 'SKILL.md'), 'utf8');
-    expect(text).toMatch(/^---\nname: ai-hub-control\n/);
+    // named-hermes-profiles D3: una skill por proyecto, con su nombre y su canal.
+    expect(text).toMatch(/^---\nname: __AI_HUB_SKILL__\n/);
+    expect(text).toContain('the Discord channel `__AI_HUB_CHANNEL__`');
     expect(text).toContain('npx --no-install ai-hub control apply --approver <author-id> -- <word>');
     expect(text).toContain('verbatim');
     expect(text.replace('no `curl`, no `glab`, no `git push`', '')).not.toMatch(/\bcurl\b|\bglab\b|git push/);

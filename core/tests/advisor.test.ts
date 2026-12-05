@@ -81,7 +81,10 @@ describe('perfil separado (4.71, R-078, R-080)', () => {
     expect(result.created).toHaveLength(2);
     expect(await treeHash(control)).toBe(before);
     const advisor = path.join(home, 'profiles', ADVISOR_PROFILE);
-    expect(await fs.readFile(path.join(advisor, 'SOUL.md'), 'utf8')).toContain('hermes-advisor');
+    // named-hermes-profiles 6.1: la identidad nombra el papel, no el nombre del perfil (que elige quien instala).
+    const soul = await fs.readFile(path.join(advisor, 'SOUL.md'), 'utf8');
+    expect(soul).toContain('perfil advisor de AI-Hub');
+    expect(soul).toContain('distintos del perfil de control');
     await expect(fs.access(path.join(advisor, '.env'))).rejects.toThrow();
     // Reinscribir no sobrescribe lo existente.
     await fs.writeFile(path.join(advisor, 'SOUL.md'), 'editado por la persona\n');

@@ -44,3 +44,27 @@ export function mergeEnv(original: string, values: Record<string, string>): stri
   }
   return `${updated.join('\n')}\n`;
 }
+
+/** Lista de ids de un valor del `.env` (separados por coma, espacio o punto y coma). */
+export function envList(value: string | undefined): string[] {
+  return (value ?? '').split(/[\s,;]+/).filter(Boolean);
+}
+
+/**
+ * Claves de Discord del perfil de control para este proyecto (named-hermes-profiles D3, multi-proyecto). Si el perfil
+ * ya tiene este mismo bot, otro proyecto lo comparte: canales y aprobadores se unen y el canal principal se conserva.
+ * Con un bot nuevo (o sin `.env`), los valores de este proyecto sustituyen a los anteriores.
+ */
+export function controlDiscordValues(
+  current: Record<string, string | undefined>,
+  answers: { token: string; approver: string; channelId: string },
+): Record<string, string> {
+  const shared = current.DISCORD_BOT_TOKEN === answers.token;
+  const union = (key: string, value: string): string => [...new Set([...(shared ? envList(current[key]) : []), ...envList(value)])].join(',');
+  return {
+    DISCORD_BOT_TOKEN: answers.token,
+    DISCORD_ALLOWED_USERS: union('DISCORD_ALLOWED_USERS', answers.approver),
+    DISCORD_ALLOWED_CHANNELS: union('DISCORD_ALLOWED_CHANNELS', answers.channelId),
+    DISCORD_HOME_CHANNEL: (shared ? current.DISCORD_HOME_CHANNEL?.trim() : undefined) || answers.channelId,
+  };
+}

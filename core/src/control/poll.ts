@@ -3,7 +3,9 @@ import { reconcileDeliveries } from '../delivery/reconcile.js';
 import { appendRunEvent } from '../harness/runs.js';
 import { applyPreapproved, expireDecisions } from './apply.js';
 import { requireSettings, runDecide } from './decide.js';
-import { CIRCUIT_THRESHOLD, claimCorruptNotice, readHealth, updateHealth, type PollHealth } from './health.js';
+import { CIRCUIT_THRESHOLD, claimCorruptNotice, clearNotice, readHealth, updateHealth, type PollHealth } from './health.js';
+import { controlSettings } from './ledger.js';
+import { profiles } from './profiles.js';
 import { renderDiscord } from './render.js';
 import { boardIssues } from './tick.js';
 import { defaultTrackerFetch, trackerFromHarness, TrackerError, type TrackerFetch } from './tracker.js';
@@ -44,8 +46,8 @@ export interface PollOutcome {
   lines: string[];
 }
 
-function manualCommands(job: string): string {
-  return `si la caída persiste, pausa el poll con «hermes -p hermes-control cron pause ${job}» y reanúdalo con «hermes -p hermes-control cron resume ${job}»`;
+function manualCommands(profile: string, job: string): string {
+  return `si la caída persiste, pausa el poll con «hermes -p ${profile} cron pause ${job}» y reanúdalo con «hermes -p ${profile} cron resume ${job}»`;
 }
 
 async function telemetry(root: string, now: Date, durationMs: number, failure: TrackerError | null): Promise<void> {
@@ -61,9 +63,24 @@ async function telemetry(root: string, now: Date, durationMs: number, failure: T
   }).catch(() => undefined);
 }
 
+/** Huella del aviso único por `manifest.control` ausente. */
+export const CONTROL_MISSING = 'control-missing';
+
 export async function runPoll(root: string, options: PollOptions = {}): Promise<PollOutcome> {
   const now = options.now ?? new Date();
   const manifest = (await loadManifestContext(root)).manifest;
+  // named-hermes-profiles (hermes-control › A missing control block is noticed once): un aviso y después silencio,
+  // con exit 0, para que el cron no publique un fallo cada pocos minutos; doctor sigue diciéndolo.
+  if (controlSettings(manifest) === null) {
+    const first = await claimCorruptNotice(root, CONTROL_MISSING);
+    return {
+      code: 0,
+      lines: first
+        ? [`[ai-hub] poll sin plano de control: falta manifest.control en ${root}; no se decide nada y no volverá a avisar. Declara el bloque con «ai-hub init» (paso de Hermes) o retira el job con «ai-hub control unenroll --yes».`]
+        : [],
+    };
+  }
+  await clearNotice(root, CONTROL_MISSING);
   const settings = await requireSettings(manifest);
   const project = manifest.project.id;
   const job = settings.pollJob;
@@ -95,7 +112,7 @@ export async function runPoll(root: string, options: PollOptions = {}): Promise<
       throw error;
     }
     await telemetry(root, now, Date.now() - started, error);
-    return failure(root, project, job, now, error, host, settings.pollMinutes * 60_000);
+    return failure(root, project, job, now, error, host, settings.pollMinutes * 60_000, profiles(manifest).control);
   }
   await telemetry(root, now, Date.now() - started, null);
   const recovered = await success(root, project, job, now, host);
@@ -151,7 +168,7 @@ async function success(root: string, project: string, job: string, now: Date, ho
   return [`[ai-hub] poll: el tracker responde de nuevo tras ${before.failures} fallo(s)${before.lastFailureAt ? ` (el último a las ${before.lastFailureAt})` : ''}${resumed ? `; ${job} reanudado` : ''}`];
 }
 
-async function failure(root: string, project: string, job: string, now: Date, error: TrackerError, host: PollHost | null, probeDelayMs: number): Promise<PollOutcome> {
+async function failure(root: string, project: string, job: string, now: Date, error: TrackerError, host: PollHost | null, probeDelayMs: number, profile: string): Promise<PollOutcome> {
   let next: PollHealth | null = null;
   let firstOfOutage = false;
   await updateHealth(root, project, job, (health) => {
@@ -170,7 +187,7 @@ async function failure(root: string, project: string, job: string, now: Date, er
   const after = next as unknown as PollHealth;
   const lines: string[] = [];
   if (firstOfOutage) {
-    lines.push(`[ai-hub] poll: el tracker falla (${error.failureClass}${error.status !== null ? `, HTTP ${error.status}` : ''}); se avisará al recuperarse. ${manualCommands(job)}`);
+    lines.push(`[ai-hub] poll: el tracker falla (${error.failureClass}${error.status !== null ? `, HTTP ${error.status}` : ''}); se avisará al recuperarse. ${manualCommands(profile, job)}`);
   }
   // Circuito: solo con sonda independiente instalada se pausa el job configurado; la sonda lo reanuda.
   if (after.failures === CIRCUIT_THRESHOLD && host !== null) {

@@ -10,7 +10,8 @@ import { parse as parseYaml } from 'yaml';
 import { runEnroll, PROFILE, type EnrollOptions } from '../src/control/enroll.js';
 import { checkControlWebhook } from '../src/control/doctor.js';
 import { DEFAULT_PROFILE_ENV, WEBHOOK_SECRET_SENTINEL, fakeHermes, treeHash, type FakeHermes } from './control-onboarding-fake.js';
-import { harness, type Harness } from './control-harness.js';
+import { harness, hostNames, type Harness } from './control-harness.js';
+import type { ProjectHostNames } from '../src/control/profiles.js';
 
 /**
  * webhook-operativo: la plataforma se habilita en el `config.yaml` del dueño del listener (nunca en el `.env`), se
@@ -19,12 +20,17 @@ import { harness, type Harness } from './control-harness.js';
 
 let h: Harness;
 let hermes: FakeHermes;
+/** Nombres de este proyecto en el perfil de control (named-hermes-profiles D3). */
+let names: ProjectHostNames;
 
+// Timeout propio del montaje: consumidor completo y Hermes falso por caso; medido el 2026-12-03 en 3,8–7,1 s por caso
+// aislado, y agotó los 10 s del proyecto unit en la suite completa (2026-11-27, `control-webhook.test.ts:23`).
 beforeEach(async () => {
   h = await harness();
   await h.consumer();
+  names = await hostNames(h.root);
   hermes = await fakeHermes(h.root);
-});
+}, 30_000);
 
 afterEach(async () => {
   await h.dispose();
@@ -130,7 +136,7 @@ describe('webhook-operativo 1.4 — the block lives in config.yaml, never in .en
 
   it('an existing route is not subscribed again', async () => {
     await seedProfile();
-    hermes.routes.add('ai-hub-gitlab');
+    hermes.routes.add(names.route);
     const outcome = await enroll();
     expect(outcome.code, outcome.lines.join('\n')).toBe(0);
     expect(called('webhook subscribe')).toEqual([]);
@@ -277,7 +283,7 @@ describe('webhook-operativo 1.5 — migration, port, gateway states and order', 
     hermes.gatewayInstalled = false;
     const outcome = await enroll();
     expect(outcome.code, outcome.lines.join('\n')).toBe(0);
-    expect([...hermes.crons]).toEqual(['ai-hub-control-poll']);
+    expect([...hermes.crons]).toEqual([names.job]);
     expect(await read(profileConfig())).toBeNull();
     expect(called('webhook subscribe')).toEqual([]);
     const text = outcome.lines.join('\n');
@@ -305,8 +311,8 @@ describe('webhook-operativo 1.5 — migration, port, gateway states and order', 
     const outcome = await enroll();
     expect(outcome.code).toBe(1);
     expect(outcome.stage).toBe('webhook-route');
-    expect([...hermes.crons]).toEqual(['ai-hub-control-poll']);
-    expect(await read(path.join(profileDir(), 'scripts', 'control-poll.sh'))).not.toBeNull();
+    expect([...hermes.crons]).toEqual([names.job]);
+    expect(await read(path.join(profileDir(), 'scripts', names.script))).not.toBeNull();
     expect(outcome.ready).toContain('cron');
     expect(outcome.missing).not.toContain('cron');
   });
@@ -334,7 +340,7 @@ describe('webhook-operativo 1.5/1.6 — shared listener owner under the default-
     expect(await read(envFile())).toBe(LEGACY_ENV);
     expect(await read(profileConfig())).toBeNull();
     expect(called('webhook subscribe')).toEqual([]);
-    expect([...hermes.crons]).toEqual(['ai-hub-control-poll']);
+    expect([...hermes.crons]).toEqual([names.job]);
   });
 
   it('--webhook-owner default prepares a proposal without touching the owner config; once applied, the route binds to the profile (D-65, R-119)', async () => {
@@ -356,7 +362,7 @@ describe('webhook-operativo 1.5/1.6 — shared listener owner under the default-
     const subscribe = called('webhook subscribe');
     expect(subscribe).toHaveLength(1);
     expect(subscribe[0].slice(subscribe[0].indexOf('--route-profile'), subscribe[0].indexOf('--route-profile') + 2)).toEqual(['--route-profile', PROFILE]);
-    expect(hermes.routeBinding.get('ai-hub-gitlab')).toEqual({ store: 'default', profile: PROFILE });
+    expect(hermes.routeBinding.get(names.route)).toEqual({ store: 'default', profile: PROFILE });
     const restarts = hermes.calls.map((args, index) => ({ args, index })).filter((item) => item.args.join(' ') === 'gateway restart');
     expect(restarts.length).toBeLessThanOrEqual(1);
     if (restarts.length === 1) {
@@ -364,7 +370,7 @@ describe('webhook-operativo 1.5/1.6 — shared listener owner under the default-
       expect(warning, JSON.stringify(warnings)).toBeDefined();
       expect(warning!.callsBefore).toBeLessThanOrEqual(restarts[0].index);
     }
-    expect(hermes.deliver('ai-hub-gitlab')).toBe(200);
+    expect(hermes.deliver(names.route)).toBe(200);
   });
 
   it('a --webhook-owner that is not the detected owner writes nothing and names both profiles', async () => {
@@ -392,7 +398,7 @@ describe('webhook-operativo 1.5/1.6 — shared listener owner under the default-
     expect(await read(envFile())).toBe(LEGACY_ENV);
     expect(await read(profileConfig())).toBeNull();
     expect(outcome.lines.join('\n')).not.toContain('esto');
-    expect([...hermes.crons]).toEqual(['ai-hub-control-poll']);
+    expect([...hermes.crons]).toEqual([names.job]);
   });
 
   it('--dry-run and --check describe the shared restart with its warning and exact command, and never restart', async () => {

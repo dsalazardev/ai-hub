@@ -77,6 +77,7 @@ describe('dispatch', () => {
       'orchestrate',
       'captures',
       'control',
+      'advisor',
       'review',
       'seal',
       'adopt',
@@ -87,7 +88,7 @@ describe('dispatch', () => {
       expect(result.out).toContain(name);
     }
     const rows = result.out.split('\n').filter((line) => /^ {2}[a-z]+ {2,}/.test(line));
-    expect(rows).toHaveLength(31);
+    expect(rows).toHaveLength(32);
   });
 
   it('unknown commands exit 2 and no arguments exit 2', async () => {

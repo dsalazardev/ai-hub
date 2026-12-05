@@ -1,4 +1,5 @@
 import { contextHost, runControlStep } from '../control/onboard-step.js';
+import { advisorPending } from '../advisor/enroll.js';
 import { replaceOwned } from '../writes/replace.js';
 import { credentialGate } from '../writes/credential-ignore.js';
 import { connectionSaved } from '../control/onboard.js';
@@ -630,7 +631,13 @@ export async function runAssistantInit(
           await applied.onConnectStage?.(done);
         },
       };
-      const control = await isolate('control', () => stage, async () => (await runControlStep(prompts, staged, resolved.idea)).report);
+      // named-hermes-profiles 8.2: el advisor es su propia integración, después del control y sin cambiar su informe.
+      let advisor: IntegrationReport | null | undefined;
+      const control = await isolate('control', () => stage, async () => {
+        const step = await runControlStep(prompts, staged, resolved.idea);
+        advisor = step.advisor;
+        return step.report;
+      });
       // HC-12: una excepción no prevista se informa con la acción que corresponde a lo persistido.
       if (control !== null && control.state === 'fallida' && control.action === null) {
         const saved = await connectionSaved(applied.root, contextHost(applied));
@@ -640,6 +647,10 @@ export async function runAssistantInit(
         }
       }
       reports.push(control);
+      if (control !== null && control.state !== 'no-solicitada') {
+        // Una excepción del control deja el advisor sin decidir: pendiente, con la acción que lo retoma.
+        reports.push(advisor ?? advisorPending('control'));
+      }
       return reports.filter((report): report is IntegrationReport => report !== null);
     },
   });

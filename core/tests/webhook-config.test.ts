@@ -96,7 +96,7 @@ describe('webhook-operativo 2.1 — config.yaml reader and writer', () => {
 
 describe('webhook-operativo 2.7 — --webhook-owner is validated before any write', () => {
   it('init rejects an empty owner value and --webhook-owner without --connect-hermes with exit 2', async () => {
-    const base = { 'discord-token-stdin': true, 'discord-channel': '987654321098765432', approver: '123456789012345678' };
+    const base = { 'discord-token-stdin': true, 'advisor-pending': true, 'discord-channel': '987654321098765432', approver: '123456789012345678' };
     expect(validateConnectFlags({ ...base, 'webhook-owner': true })).toContain('--webhook-owner');
     expect(validateConnectFlags({ ...base, 'webhook-owner': 'default' })).toBeNull();
     const h = await harness();

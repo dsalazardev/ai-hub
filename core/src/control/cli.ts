@@ -11,7 +11,7 @@ import { runEnroll, type EnrollMode } from './enroll.js';
 import { canExecute, HermesNotFoundError, HermesVersionError, resolveHermes, supportsCronPause, type ResolverHost } from './hermes.js';
 import { resetHealth } from './health.js';
 import { runPoll, type PollHost } from './poll.js';
-import { PROFILE } from './enroll.js';
+import { profiles } from './profiles.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +30,7 @@ export const CONTROL_USAGE = [
   '     ai-hub control poll [--probe | --reset-health]',
   '     ai-hub control deliver <iid> --target <rama> --summary "<texto>" --evidence "<texto>" --url <issue>',
   '     ai-hub control enroll [--dry-run | --yes | --check [--wait[=segundos]]] [--hermes <ruta>] [--webhook-owner <perfil>]',
+  '     ai-hub control unenroll [--dry-run | --yes] [--legacy] [--delete-profile control|advisor[,…]] [--hermes <ruta>]',
 ];
 
 /** Inyección para tests: cliente del tracker y reloj. */
@@ -41,6 +42,8 @@ export interface ControlDeps {
   hermesHost?: ResolverHost;
   /** Host de Hermes para el poll (cron y estado del gateway); `null` = sin Hermes. */
   pollHost?: PollHost | null;
+  /** Confirmación por perfil de `unenroll --delete-profile` (tests); ausente = pregunta en la terminal. */
+  confirmProfile?: (profile: string) => Promise<boolean>;
 }
 
 async function readStdin(): Promise<string> {
@@ -258,8 +261,10 @@ async function cmdEnroll(args: ParsedArgs, ctx: CliContext): Promise<number> {
   }
 }
 
-/** Host real del poll: `hermes -p hermes-control cron …` y `gateway_state.json`; sin Hermes, `null`. */
+/** Host real del poll: `hermes -p <perfil de control> cron …` y `gateway_state.json`; sin Hermes, `null`. */
 async function processPollHost(ctx: CliContext): Promise<PollHost | null> {
+  const { loadManifestContext } = await import('../manifest/manifest.js');
+  const profile = profiles(await loadManifestContext(ctx.root).then((context) => context.manifest, () => null)).control;
   const host = deps.hermesHost ?? processHost(ctx);
   let cli;
   try {
@@ -267,7 +272,7 @@ async function processPollHost(ctx: CliContext): Promise<PollHost | null> {
   } catch {
     return null;
   }
-  const cron = (args: string[]) => cli.run(['-p', PROFILE, 'cron', ...args]);
+  const cron = (args: string[]) => cli.run(['-p', profile, 'cron', ...args]);
   return {
     cronJobs: async () => {
       const result = await cron(['list']);
@@ -281,6 +286,50 @@ async function processPollHost(ctx: CliContext): Promise<PollHost | null> {
     // cuenta como fallo normal y nunca se lee un archivo posiblemente obsoleto como estado actual.
     gatewayStarting: async () => false,
   };
+}
+
+/** `unenroll` (named-hermes-profiles): sin `--yes` es un `--dry-run`; un perfil se borra solo con confirmación por perfil. */
+async function cmdUnenroll(args: ParsedArgs, ctx: CliContext): Promise<number> {
+  const usage = CONTROL_USAGE.find((line) => line.includes('control unenroll'))?.trim() ?? 'uso: ai-hub control unenroll';
+  if (args.flags['dry-run'] && args.flags.yes) {
+    ctx.io.err(usage);
+    return 2;
+  }
+  const raw = args.flags['delete-profile'];
+  const roles = raw === undefined ? [] : typeof raw === 'string' ? raw.split(',').map((role) => role.trim()) : [''];
+  if (roles.some((role) => role !== 'control' && role !== 'advisor')) {
+    ctx.io.err(`--delete-profile admite control o advisor (separados por comas)
+${usage}`);
+    return 2;
+  }
+  const mode = args.flags.yes ? 'yes' : 'dry-run';
+  let confirm = deps.confirmProfile;
+  if (!confirm && roles.length > 0 && mode === 'yes') {
+    const interactive = ctx.interactive ?? (process.stdout.isTTY === true && process.stdin.isTTY === true);
+    if (!interactive && !ctx.assistantPrompts) {
+      ctx.io.err('--delete-profile pide una confirmación por perfil y necesita una terminal; no se borró nada');
+      return 2;
+    }
+    const prompts = ctx.assistantPrompts ?? (await import('../cli/assistant-clack.js')).clackPrompts;
+    confirm = async (profile) => (await prompts.text(`Escribe "${profile}" para borrar ese perfil de Hermes (Enter = no borrar)`)) === profile;
+  }
+  try {
+    const { runUnenroll } = await import('./unenroll.js');
+    const outcome = await runUnenroll(ctx.root, {
+      mode,
+      legacy: Boolean(args.flags.legacy),
+      deleteProfiles: roles as Array<'control' | 'advisor'>,
+      ...(confirm ? { confirm } : {}),
+      host: deps.hermesHost ?? processHost(ctx),
+      ...(flagString(args, 'hermes') !== null ? { hermes: flagString(args, 'hermes') ?? undefined } : {}),
+    });
+    for (const line of outcome.lines) {
+      ctx.io.out(line);
+    }
+    return outcome.code;
+  } catch (error) {
+    return reportError(error, ctx);
+  }
 }
 
 /** `poll`: todo va a stdout, que el cron entrega a Discord; el código distingue el fallo. */
@@ -338,6 +387,7 @@ const SUBCOMMANDS: Record<string, (args: ParsedArgs, ctx: CliContext) => Promise
   apply: cmdApply,
   expire: cmdExpire,
   enroll: cmdEnroll,
+  unenroll: cmdUnenroll,
   poll: cmdPoll,
   deliver: cmdDeliver,
 };

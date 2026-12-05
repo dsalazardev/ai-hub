@@ -1,12 +1,37 @@
-# Estado de la sesión — `harden-harness-orchestration` — cierre técnico 2026-11-24 (d)
+# Estado de la sesión — cierre de `named-hermes-profiles` — 2026-12-05
 
-- **Rama:** `codex/harden-harness-orchestration`. Candidato de release `dd6df0e` (0.18.0, sin publicar). Sin merge ni force-push.
-- **Progreso:** 160/176; las 16 abiertas tienen disposición registrada en `decisions.md` › Resumen del hito 2 y disposición.
-- **Hecho en esta sesión:** auditoría de 2.2 con precondiciones fuertes (`If-Match` fuerte y `*`, `If-Unmodified-Since`: 400; control sin precondición: 200); el host del poll ya no lee `gateway_state.json` (2.4); candidato 0.18.0 con cifras re-medidas, tarball de 2092 entradas (shasum e6ef1efb…, sha256 6c095ae6…), instalación aislada sana.
-- **Accesos que faltan (no son autorizaciones):** GitLab de prueba (2.1, 2.9 → 5.1, 2.7) y credencial de inferencia para un `HERMES_HOME` desechable (2.3 → 5.3–5.5, 6.1, 2.7; 2.8 solo si 2.3 fracasa).
-- **Publicación:** 3.24 espera la aprobación concreta del candidato.
+- **Rama:** `codex/harden-harness-orchestration`, HEAD `3680d80`, igual a origin. No hay commits nuevos: todo el trabajo está en el árbol, sin commit. Sin merge ni push.
+- **Versión:** `core/package.json` en 0.19.0, sin publicar. 0.18.0 sigue siendo la última del registro (shasum `04321796…`).
+- **Changes archivados:**
+  - `2026-12-04-harden-harness-orchestration` (161/161);
+  - `2026-12-05-named-hermes-profiles` (21/21). Deltas aplicados: `dev-cli`, `hermes-advisor` y `hermes-control` actualizados; `host-profiles` creada. +25 requisitos añadidos y ~4 modificados.
+- **Changes activos:**
+  - `pty-prompt-robustness`, 3/3, sin archivar. Arregla la carrera del prompt en la sonda pty; queda a la espera de tu revisión.
+  - `harden-deferred`, 0/15, no se tocó. Espera los accesos (GitLab de prueba, Hermes desechable) y las decisiones de su design.md.
 
-## Cierre operativo (e), 2026-11-24
-- Candidato 0.18.0 reproducido bit a bit desde `dd6df0e` (shasum e6ef1efb…, sha256 6c095ae6…, 4.819.800 B, 2092 entradas); CI de `dd6df0e` en verde; 0.18.0 no publicada (E404). Operación preparada: `npm publish <tgz> --access public` (publica exactamente el artefacto verificado, sin repetir prepublishOnly).
-- Bloqueos de acceso (no de autorización): `npm whoami` → E401 (sin sesión de npm); sin `%USERPROFILE%\.ai-hub-lab\gitlab-test.env`; sin `HERMES_HOME` desechable con inferencia (Hermes pide `hermes pm repair` para un home nuevo y ese comando reconstruye el entorno de la instalación compartida: no se ejecuta sin la persona).
-- Preparado: `%USERPROFILE%\.ai-hub-lab\README.md`, `gitlab-test.env.example` y `experiments/bt_gitlab.py` (2.1 y 2.9 con el protocolo de GitHub; token solo en cabeceras).
+## Suite (por lotes: no es una ejecución única de `npm test`)
+
+- Ejecución única descartada: en segundo plano la detuvo Claude Code por memoria crítica, y en primer plano supera el límite de 10 minutos.
+- Comando: `vitest run --maxWorkers=1 --shard=i/11`, i = 1…11, tras todos los cambios. Resultado:
+  - **91 archivos:** 90 aprobados, 1 omitido, 0 fallidos.
+  - **1389 pruebas:** 1380 aprobadas, 0 fallidas, 9 omitidas.
+  - Suma de duraciones: 2251,26 s.
+- `idea-input-pty.test.ts` corrió en el lote 4: 9 aprobadas, con los cuatro casos del nivel 3 en verde.
+- typecheck, build, `manifest:build` y `manifest:check` salen 0.
+- `openspec validate --all --strict`: 14 aprobados y 6 fallidos. Los 6 fallan solo por los 18 avisos heredados de «Requirement text is very long», sin ningún ERROR.
+- CI: verde para `3680d80` (run 45745788318). No cubre el árbol sin commit.
+
+## Paquete 0.19.0 (`npm pack --dry-run`, dos veces iguales)
+
+| | entradas | tamaño | desempaquetado | shasum |
+|---|---|---|---|---|
+| 0.18.0 (registro) | 2092 | 4.821.154 | 13.593.120 | `04321796019d5f47ca7ddab78a821af4fb447799` |
+| 0.19.0 (árbol) | 2104 | 4.844.194 | 13.670.861 | `e7600d02cddc2f758973c011fa16f593db2112d5` |
+
+## Deudas declaradas
+
+1. **Gateway compartido sin verificar** (design de named › ASSUMPTION: shared gateway). El resumen dice «advisor: inscrito (sin verificar el gateway)», línea que fija `advisor-enroll.test.ts`.
+2. **Sin verificar:** las reglas de nombres de Hermes, la unicidad de jobs y `cron remove`. Se aplica el fallback de `findings.md` › 1.1.
+3. **Causa de 1 y 2:** el binario de Hermes sale 1 en un `HERMES_HOME` vacío (`no dependency environment is committed for this install; run hermes pm repair`), y `pm repair` no se ejecuta sin la persona.
+4. **`harden-deferred`:** 0/15.
+5. **Commit, push, CI, archivo de `pty-prompt-robustness` y publicación:** los hace la persona.

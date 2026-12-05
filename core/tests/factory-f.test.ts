@@ -206,6 +206,7 @@ describe('M-31: review seal bound to the real diff', () => {
 
   const skipGit = gitUnavailable();
 
+  // Timeout propio: trabajo de integración (git real: init, commit y sello); medido aislado el 2026-12-03 en 6,8/8,0/7,3 s y 10,6 s en la suite por lotes con el límite unit de 10 s.
   it.skipIf(skipGit !== null)('a diff changed after sealing makes the ship guard deny', async () => {
     const git = (...args: string[]): void => {
       expect(runGit(args, root).status, args.join(' ')).toBe(0);
@@ -251,7 +252,7 @@ describe('M-31: review seal bound to the real diff', () => {
     const refused = await cli(['seal', 'review', '--verdict', 'APPROVE']);
     expect(refused.code).toBe(1);
     expect(refused.out).toContain('specs/001-demo/spec.md');
-  });
+  }, 30_000);
 });
 
 describe('M-36: devcontainer only on demand', () => {

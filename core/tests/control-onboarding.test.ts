@@ -36,7 +36,7 @@ describe('fase 1 — detección y pregunta de entrada (1.2, 1.3)', () => {
     await offerControlStep(script.prompts, stepContext(h, sink, { controlHost: hermes.host }), null);
     expect(script.asked).toHaveLength(1);
     expect(script.asked[0]).toBe(
-      'text:Hermes v0.23.0 detectado. ¿Conectar el plano de control ahora? Crea el perfil hermes-control con TU bot, escribe su .env (token del bot, usuarios y canales permitidos), su skill, sus scripts y el bloque gestionado de SOUL.md, habilita la plataforma webhook con el bloque platforms.webhook en el config.yaml del perfil dueño del listener, crea la ruta del webhook y el cron, y reinicia el gateway de Hermes si está instalado. (escribe "s" para conectar; vacío = saltar)',
+      'text:Hermes v0.23.0 detectado. ¿Conectar el plano de control ahora? Crea dos perfiles de Hermes con los nombres que elijas a continuación, cada uno con SU bot: el de control (aprueba) y el advisor (consulta y prepara borradores; inerte hasta verificar el aislamiento). Escribe el .env de cada uno (token del bot, usuarios y canales permitidos), su skill y el bloque gestionado de SOUL.md, y del de control sus scripts; habilita la plataforma webhook con el bloque platforms.webhook en el config.yaml del perfil dueño del listener, crea la ruta del webhook y el cron, y reinicia el gateway de Hermes si está instalado. (escribe "s" para conectar; vacío = saltar)',
     );
   });
 
@@ -70,7 +70,7 @@ describe('fase 1 — sin terminal o con --yes no pregunta (1.4)', () => {
   it('init --yes with a TTY, masked prompts and Hermes installed asks nothing and runs no Hermes command', async () => {
     const hermes = await fakeHermes(h.root);
     const sink = { out: [] as string[], err: [] as string[] };
-    const script = scripted(['s', BOT_TOKEN]);
+    const script = scripted(['s', '', '', BOT_TOKEN]);
     const { cmdInit } = await import('../src/cli/onboarding.js');
     const { parseArgs } = await import('../src/cli/args.js');
     const code = await cmdInit(parseArgs(['--preset-only', '--yes']), {
@@ -145,7 +145,7 @@ function discordApi(config: DiscordApiConfig = {}): { fetch: DiscordFetch; urls:
   return { fetch, urls, headers };
 }
 
-const CONTROL_ACCEPT = ['s', BOT_TOKEN, CHANNEL, APPROVER, '', ''];
+const CONTROL_ACCEPT = ['s', '', '', BOT_TOKEN, '', CHANNEL, APPROVER, '', ''];
 
 async function discordStep(replies: Array<string | boolean | null>, api: { fetch: DiscordFetch }) {
   const sink = { out: [] as string[], err: [] as string[] };
@@ -181,7 +181,7 @@ describe('init-fiabilidad 7.2–7.4 — estado HTTP, clase y evidencia independi
     const api = discordApi({ channelStatus: 403, guilds: [] });
     const channel = await resolveChannel(api.fetch, BOT_TOKEN, CHANNEL);
     expect(channel).toMatchObject({ kind: 'not-visible', evidence: 'no-server' });
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, null], api);
     expect(result.notes.join('\n')).toContain('no está en ningún servidor');
   });
 
@@ -189,7 +189,7 @@ describe('init-fiabilidad 7.2–7.4 — estado HTTP, clase y evidencia independi
     const api = discordApi({ channelStatus: 403, guildStatus: 429 });
     const channel = await resolveChannel(api.fetch, BOT_TOKEN, CHANNEL);
     expect(channel).toMatchObject({ kind: 'not-visible', evidence: 'none', serverListStatus: 429 });
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, null], api);
     expect(result.notes.join('\n')).toContain('lista de servidores no se pudo leer (HTTP 429)');
   });
 
@@ -202,13 +202,13 @@ describe('init-fiabilidad 7.2–7.4 — estado HTTP, clase y evidencia independi
 
   it('a 404 with the bot id identifies the bot user id', async () => {
     const api = discordApi({ channelStatuses: { [BOT_ID]: 404 }, guilds: [] });
-    const result = await discordStep(['s', BOT_TOKEN, BOT_ID, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', BOT_ID, null], api);
     expect(result.notes.join('\n')).toContain('id de usuario del bot');
   });
 
   it('an unknown 404 claims only that no channel is visible', async () => {
     const api = discordApi({ channelStatus: 404 });
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, null], api);
     expect(result.notes.join('\n')).toContain('Ningún canal con ese id es visible');
     expect(result.notes.join('\n')).not.toContain('no existe');
   });
@@ -217,7 +217,7 @@ describe('init-fiabilidad 7.2–7.4 — estado HTTP, clase y evidencia independi
 describe('init-fiabilidad 7.5 — nombres, ambigüedad y tipos', () => {
   it('trims, accepts one # and compares case-insensitively', async () => {
     const api = discordApi({ channelsByGuild: { '555': [{ id: CHANNEL, name: 'leon-builder', type: 0 }] } });
-    const result = await discordStep(['s', BOT_TOKEN, ' #Leon-Builder ', APPROVER, '', ''], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', ' #Leon-Builder ', APPROVER, '', ''], api);
     expect(result.code, result.text).toBe(0);
     expect(result.notes.join('\n')).toContain(`Canal: ${CHANNEL} (#leon-builder)`);
   });
@@ -230,7 +230,7 @@ describe('init-fiabilidad 7.5 — nombres, ambigüedad y tipos', () => {
         '777': [{ id: OTHER_CHANNEL, name: 'control', type: 0 }],
       },
     });
-    const result = await discordStep(['s', BOT_TOKEN, 'control', null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', 'control', null], api);
     const text = result.notes.join('\n');
     expect(text).toContain(`A / #control (${CHANNEL})`);
     expect(text).toContain(`B / #control (${OTHER_CHANNEL})`);
@@ -239,7 +239,7 @@ describe('init-fiabilidad 7.5 — nombres, ambigüedad y tipos', () => {
 
   it('reports a voice channel named general as an incompatible type', async () => {
     const api = discordApi({ channelsByGuild: { '555': [{ id: CHANNEL, name: 'general', type: 2 }] } });
-    const result = await discordStep(['s', BOT_TOKEN, 'general', null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', 'general', null], api);
     expect(result.notes.join('\n')).toContain('incompatible');
     expect(result.notes.join('\n')).toContain('voz');
   });
@@ -251,7 +251,7 @@ describe('init-fiabilidad 7.5 — nombres, ambigüedad y tipos', () => {
     const api = discordApi({ channelsByGuild: { '555': [{ id: CHANNEL, name: 'general', type }] } });
     const check = await resolveChannel(api.fetch, BOT_TOKEN, CHANNEL);
     expect(check).toEqual({ kind: 'incompatible', id: CHANNEL, name: 'general', type });
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, null], api);
     const text = result.notes.join('\n');
     expect(text).toContain('incompatible');
     expect(text).toContain(label);
@@ -269,7 +269,7 @@ describe('init-fiabilidad 7.5 — nombres, ambigüedad y tipos', () => {
       channelsByGuild: { '555': [], '777': [] },
       guildChannelStatuses: { '555': 403 },
     });
-    const result = await discordStep(['s', BOT_TOKEN, 'control', null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', 'control', null], api);
     expect(result.notes.join('\n')).toContain('A (HTTP 403)');
   });
 });
@@ -281,7 +281,7 @@ describe('init-fiabilidad 7.6–7.7 — colisión temprana y diagnósticos acota
     await fs.mkdir(other, { recursive: true });
     await fs.writeFile(path.join(other, '.env'), `DISCORD_BOT_TOKEN=${BOT_TOKEN}\n`);
     const sink = { out: [] as string[], err: [] as string[] };
-    const script = scripted(['s', BOT_TOKEN]);
+    const script = scripted(['s', '', '', BOT_TOKEN]);
     const code = await offerControlStep(script.prompts, stepContext(h, sink, { controlHost: hermes.host, discordFetch: discordApi().fetch }), null);
     expect(code).toBe(0);
     expect(script.asked.filter((call) => call.includes('Canal de Discord'))).toEqual([]);
@@ -291,7 +291,7 @@ describe('init-fiabilidad 7.6–7.7 — colisión temprana y diagnósticos acota
 
   it('prints a diagnostic with operation, status, class and code, never the body', async () => {
     const api = discordApi({ channelStatus: 404, channelCodes: { [CHANNEL]: 50035 }, channelBodyMessage: 'AIHUB_DISCORD_BODY_SENTINEL' });
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, null], api);
     const diagnostic = result.err.find((line) => line.startsWith('discord:'));
     expect(diagnostic).toBeDefined();
     expect(diagnostic).toContain('operation=channel');
@@ -311,7 +311,7 @@ describe('init-fiabilidad 7.6–7.7 — colisión temprana y diagnósticos acota
       }
       return api.fetch(url, init);
     };
-    const result = await discordStep(['s', BOT_TOKEN, CHANNEL, CHANNEL, APPROVER, '', ''], { fetch });
+    const result = await discordStep(['s', '', '', BOT_TOKEN, '', CHANNEL, CHANNEL, APPROVER, '', ''], { fetch });
     expect(result.code, result.text).toBe(0);
     const diagnostics = result.err.filter((line) => line.startsWith('discord:'));
     expect(diagnostics).toHaveLength(1);
@@ -330,7 +330,7 @@ describe('init-fiabilidad 7.6–7.7 — colisión temprana y diagnósticos acota
       }
       return api.fetch(url, init);
     };
-    const result = await discordStep(['s', BOT_TOKEN, BOT_TOKEN, CHANNEL, null], { fetch });
+    const result = await discordStep(['s', '', '', BOT_TOKEN, BOT_TOKEN, '', CHANNEL, null], { fetch });
     expect(result.text).not.toContain(BOT_TOKEN);
     expect(result.text).not.toContain('Authorization');
     expect(result.err.some((line) => line.startsWith('discord:') && line.includes('status=401'))).toBe(true);
@@ -338,7 +338,7 @@ describe('init-fiabilidad 7.6–7.7 — colisión temprana y diagnósticos acota
 
   it('a rate-limited token is not offered as "save without validation"', async () => {
     const api = discordApi({ tokenStatus: 429 });
-    const result = await discordStep(['s', BOT_TOKEN, null], api);
+    const result = await discordStep(['s', '', '', BOT_TOKEN, null], api);
     expect(result.asked.some((call) => call.startsWith('confirm:') && call.includes('sin validar'))).toBe(false);
     expect(result.notes.join('\n')).toContain('429');
     expect(result.notes.join('\n')).toContain('reintenta');

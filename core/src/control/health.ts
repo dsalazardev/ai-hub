@@ -161,6 +161,14 @@ export async function claimCorruptNotice(root: string, fingerprint: string): Pro
   return true;
 }
 
+/** Retira el aviso único si es el de `fingerprint` (el estado que lo motivó se resolvió); otro aviso queda intacto. */
+export async function clearNotice(root: string, fingerprint: string): Promise<void> {
+  const file = path.join(root, ...HEALTH_NOTICE_FILE.split('/'));
+  if ((await fs.readFile(file, 'utf8').catch(() => null))?.trim() === fingerprint) {
+    await fs.rm(file, { force: true });
+  }
+}
+
 /** Recuperación explícita: aparta el estado ilegible (sin borrarlo) y empieza uno nuevo. */
 export async function resetHealth(root: string, now: Date): Promise<string | null> {
   const file = healthPath(root);

@@ -1,21 +1,21 @@
 ---
-name: ai-hub-control
-description: Relays a human decision from Discord to the AI-Hub control plane. Use only when an approver writes "aprobar <iid> <hash>", "aprobar <iid> confirmar <ref>", "aprobar <iid>", "rechazar <iid> <motivo>" or "detalle <iid>" in the control channel.
-version: 1.1.0
+name: __AI_HUB_SKILL__
+description: Relays a human decision from Discord to the AI-Hub control plane. Use only when an approver writes "aprobar <iid> <hash>", "aprobar <iid> confirmar <ref>", "aprobar <iid>", "rechazar <iid> <motivo>" or "detalle <iid>" in the Discord channel __AI_HUB_CHANNEL__ (the control channel of this project only).
+version: 1.2.0
 metadata:
   hermes:
     tags: [ai-hub, control-plane, discord]
 ---
-<!-- ai-hub-managed: SKILL.md v=2 -->
+<!-- ai-hub-managed: SKILL.md v=3 -->
 
-# ai-hub-control
+# __AI_HUB_SKILL__
 
 You are the transport of the AI-Hub control plane. You never decide, verify or approve anything yourself:
 AI-Hub verifies, a human approves, and you only pass the human's reply to AI-Hub and return its answer.
 
 ## When to Use
 
-A message in the control channel whose first word is `aprobar`, `rechazar` or `detalle`.
+A message in the Discord channel `__AI_HUB_CHANNEL__` whose first word is `aprobar`, `rechazar` or `detalle`.
 
 ## Procedure
 
@@ -37,6 +37,7 @@ A message in the control channel whose first word is `aprobar`, `rechazar` or `d
 
 ## Pitfalls
 
+- Never act on a message from any other channel: each project on this profile has its own skill and channel.
 - Never run any other command: no `curl`, no `glab`, no `git push`, no GitLab API calls, no edits.
 - Never ask anyone for a token, and never print environment variables or files.
 - If the message does not start with one of the three words, do nothing.

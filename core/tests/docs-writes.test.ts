@@ -50,3 +50,28 @@ describe('documentación de escrituras, custodia y recuperación (3.21)', () => 
     expect(unreleased).toContain('no está soportado');
   });
 });
+
+describe('C-324-2 — actualizar de 0.17.0 a 0.18.0 deja doctor en 1 hasta aplicar la propuesta D-65', () => {
+  const facts = ['`ai-hub doctor` en 1', '`hooks` y `pending`', 'propuesta D-65 de `.claude/settings.json`', '`.ai-hub/runs/control/state/proposals/`', '`ai-hub sync`'];
+
+  it('CHANGELOG › 0.18.0 › Compatibility lo dice con el comando y el archivo', async () => {
+    const changelog = await read('CHANGELOG.md');
+    const release = changelog.slice(changelog.indexOf('\n## 0.18.0'), changelog.indexOf('\n## 0.17.0'));
+    const compatibility = release.slice(release.indexOf('### Compatibility'), release.indexOf('\n### ', release.indexOf('### Compatibility') + 1));
+    expect(compatibility).toContain('de 0.17.0 a 0.18.0');
+    for (const fact of facts) {
+      expect(compatibility, fact).toContain(fact);
+    }
+  });
+
+  it('core/README.md › Actualización repite la nota', async () => {
+    const readme = await read('core/README.md');
+    const start = readme.indexOf('## Actualización');
+    expect(start).toBeGreaterThan(-1);
+    const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    expect(section).toContain('De 0.17.0 a 0.18.0');
+    for (const fact of facts) {
+      expect(section, fact).toContain(fact);
+    }
+  });
+});

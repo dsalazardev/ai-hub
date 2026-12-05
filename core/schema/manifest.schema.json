@@ -221,6 +221,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$", "description": "named-hermes-profiles: perfil de Hermes del plano de control; sin el campo, hermes-control." },
         "approvers": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]{5,25}$" }, "uniqueItems": true },
         "channelId": { "type": "string", "pattern": "^[0-9]{17,20}$" },
         "ttlHours": { "type": "number", "exclusiveMinimum": 0, "maximum": 720 },
@@ -233,6 +234,15 @@
           "description": "SC-01: withhold (por defecto) retiene los movimientos de etiqueta sin garantía; unprotected los escribe sin garantía atómica remota (opt-in por proyecto).",
           "properties": { "mode": { "enum": ["withhold", "unprotected"] } }
         }
+      }
+    },
+    "advisor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "named-hermes-profiles: perfil del advisor y su canal; los usuarios permitidos viven en el .env del perfil.",
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+        "channelId": { "type": "string", "pattern": "^[0-9]{17,20}$" }
       }
     },
     "speckit": {

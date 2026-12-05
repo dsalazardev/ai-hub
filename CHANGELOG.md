@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.19.0 — named-hermes-profiles (2026-12-04)
+
+### Added
+
+- Perfiles de Hermes con nombre: `manifest.control.profile` y `manifest.advisor` (`profile`, `channelId`) eligen los
+  perfiles de control y del advisor; sin los campos siguen `hermes-control` y `hermes-advisor`. El nombre es local de
+  Hermes; el nombre visible del bot lo pone Discord.
+- Instalación conjunta: el paso de control de `init` pregunta primero los dos nombres y después los dos tokens
+  (enmascarados); el advisor se instala inscrito e inerte (perfil, identidad, skill y `.env` propios, las cuatro
+  capacidades apagadas hasta verificar el aislamiento) y el resumen nombra perfiles, rutas, job, script y lo pendiente.
+- `ai-hub advisor enroll` (`--discord-token-stdin`, `--check`, `--dry-run`) retoma un advisor pendiente sin tocar el
+  perfil de control; `doctor` informa el advisor inscrito e inerte, el declarado sin perfil y su `.env` por presencia.
+- `ai-hub control unenroll` (`--dry-run`, `--legacy`, `--delete-profile control|advisor` con confirmación por perfil)
+  retira el script, el job, la ruta y la skill de este proyecto; nunca toca lo de otra raíz ni lo de otro proyecto.
+- `doctor` y `control enroll --check` listan los scripts de poll huérfanos (su `REPO=` no existe) o desactualizados,
+  con el comando exacto, sin leer el almacén de jobs de Hermes.
+
+### Changed
+
+- Job, script, ruta y skill por proyecto: `control-poll-<proyecto>.sh`, `<perfil>-poll-<proyecto>`,
+  `gitlab-route-<proyecto>.sh`, `ai-hub-gitlab-<proyecto>` y `ai-hub-control-<proyecto>` (hash de 8 hex si un nombre
+  pasa de 63 caracteres; `pollJob` sigue mandando). Un segundo proyecto en el mismo perfil reutiliza el bot y une sus
+  canales y aprobadores en el `.env` del perfil.
+- Guarda del poll: si el `REPO=` o el binario faltan, un único aviso con la limpieza manual y después `exit 0` en
+  silencio; sin `manifest.control`, `control poll` avisa una vez y calla hasta que el bloque exista.
+- `--connect-hermes` exige `--advisor-pending` (sale 2 explicando las dos opciones); nuevos `--control-profile` y
+  `--advisor-profile`. La línea `ai-hub-integration` admite `name=advisor`.
+
+### Compatibility
+
+- Versión mínima compatible (VMC): sigue en 0.18.0. Este cambio no toca la telemetría `runs` v2 ni el formato de
+  `.ai-hub/runs/control/state/` (el aviso de manifiesto ausente usa el mismo archivo de aviso único con otra huella).
+- Un binario 0.18.0 rechaza un manifiesto con `control.profile` o `advisor` (su esquema tiene
+  `additionalProperties: false` en la raíz y en `control`); sin esos campos el manifiesto es el mismo.
+- Migración: las instalaciones existentes conservan `hermes-control`. El par heredado (`control-poll.sh`,
+  `ai-hub-control-poll`, ruta `ai-hub-gitlab`, skill `ai-hub-control`) se informa y nunca se reemplaza: retíralo con
+  `ai-hub control unenroll --legacy` tras inscribir el par por proyecto. Los scripts que llaman a
+  `init --connect-hermes` deben añadir `--advisor-pending`.
+
+### Cifras medidas
+
+Re-medidas con el CLI compilado de 0.19.0 en copias temporales (`--no-speckit`), idénticas a 0.18.0:
+
+| Instalación | Entradas de `sync.lock.json` |
+|---|---|
+| `init --yes` (`generic-ts`, full) | 6.872 |
+| `init --yes --preset-only` | 66 |
+| `init --yes --exclude rule:skill-quality` | 6.852 |
+| `init --yes --preset angular-express` | 6.887 |
+
+262 skills de proyecto + 17 comandos Spec Kit, 40 agentes y 5 destinos.
+
+### Empaquetado
+
+- Tarball `dsalazardev-ai-hub-cli-0.19.0.tgz` (`npm pack --dry-run`): **2104 entradas** (+12: seis módulos nuevos ×
+  2 en `dist`), shasum `e7600d02cddc2f758973c011fa16f593db2112d5`, 4.844.194 bytes (13.670.861 desempaquetados).
+  0.18.0 publicada en el registro: 2092 archivos, shasum `04321796019d5f47ca7ddab78a821af4fb447799`, 13.593.120 bytes
+  desempaquetados.
+
+### Known limitations
+
+- Sin `HERMES_HOME` desechable: no está verificado que el gateway del perfil `default` sirva los bots de dos perfiles
+  (el resumen dice «sin verificar el gateway»), ni `hermes cron remove`; los nombres de job usan el patrón de
+  `pollJob` como supuesto.
+- Siguen las de 0.18.0: sin evidencia en GitLab ni del aislamiento del advisor, sus capacidades siguen apagadas.
+
 ## 0.18.0 — harden-harness-orchestration (2026-11-24)
 
 ### Added
@@ -26,6 +92,14 @@
 - Volver a un binario anterior (0.12.0–0.17.x) no está soportado: medido con los paquetes publicados, poda primero
   los runs v2 por nombre (no se recuperan) y deja intacto `runs/control/`. `install` y `upgrade` lo avisan antes de
   escribir; `doctor` muestra la VMC y el estado más nuevo encontrado.
+- Actualizar un consumidor de 0.17.0 a 0.18.0 deja `ai-hub doctor` en 1, con `hooks` y `pending`, hasta que la
+  persona aplica la propuesta D-65 de `.claude/settings.json`. Como ese archivo ya existe, el motor no lo edita y deja
+  la propuesta en `.ai-hub/runs/control/state/proposals/`. Para salir:
+  1. mezcla sus entradas en `"hooks"` de `.claude/settings.json`, conservando las tuyas;
+  2. ejecuta `ai-hub sync`, que cierra la propuesta;
+  3. ejecuta `ai-hub doctor`, que vuelve a 0.
+
+  Es el comportamiento esperado (medido en 3.24), no un fallo de la actualización.
 - `manifest.tracker.kind` admite `github` (adaptador de GitHub con los mismos contract tests que GitLab; la petición
   de cambio se nombra desde el adaptador: `MR !n` en GitLab, `PR #n` en GitHub). Un binario anterior (medido con
   0.12.0 y 0.17.0) rechaza ese manifiesto: `doctor` sale 1 con
@@ -52,7 +126,9 @@ Re-medidas con el CLI compilado de 0.18.0 en copias temporales (`--no-speckit`),
 ### Empaquetado
 
 - Tarball `dsalazardev-ai-hub-cli-0.18.0.tgz`: **2092 entradas**, shasum
-  `e6ef1efbbc370bd926e35ccab70317257e2a42bb`, 4.819.800 bytes (13.588.115 desempaquetados).
+  `e6ef1efbbc370bd926e35ccab70317257e2a42bb`, 4.819.800 bytes (13.588.115 desempaquetados), medido antes
+  de los últimos commits del release. Publicado en el registro (2026-11-27, árbol `3680d80`): 2092 archivos, shasum
+  `04321796019d5f47ca7ddab78a821af4fb447799`, 4.821.154 bytes (13.593.120 desempaquetados).
 
 ### Known limitations
 

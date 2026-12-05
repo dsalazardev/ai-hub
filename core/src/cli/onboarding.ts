@@ -41,6 +41,7 @@ import {
   type IdeaOutcome,
 } from './idea.js';
 import { CONNECT_USAGE, TOKEN_FLAG_REFUSED, connectFromFlagsReport, contextHost, readStdin, validateConnectFlags } from '../control/onboard-step.js';
+import { advisorPending } from '../advisor/enroll.js';
 import { DECLARE_TRACKER_ACTION, ENROLL_ACTION, RETAKE_ACTION, RETAKE_PROVIDE, isolate, printReports, type IntegrationReport } from './integrations.js';
 import { HARNESS_ENV_FILE, readHarnessEnv } from '../env/dotenv.js';
 import { connectionSaved } from '../control/onboard.js';
@@ -1321,11 +1322,12 @@ export async function cmdInit(args: ParsedArgs, initialCtx: CliContext, hooks: I
         await ctx.onConnectStage?.(done);
       },
     };
-    const report = await isolate(
-      'control',
-      () => stage,
-      async () => (await connectFromFlagsReport(args.flags, staged, idea?.kind === 'idea' ? idea.text : null, connectToken)).report,
-    );
+    let advisor: IntegrationReport | null | undefined;
+    const report = await isolate('control', () => stage, async () => {
+      const step = await connectFromFlagsReport(args.flags, staged, idea?.kind === 'idea' ? idea.text : null, connectToken);
+      advisor = step.advisor;
+      return step.report;
+    });
     if (report !== null && report.state === 'fallida' && report.action === null) {
       const saved = await connectionSaved(ctx.root, contextHost(ctx));
       report.action = saved ? ENROLL_ACTION : RETAKE_ACTION;
@@ -1333,7 +1335,8 @@ export async function cmdInit(args: ParsedArgs, initialCtx: CliContext, hooks: I
         report.provide = RETAKE_PROVIDE;
       }
     }
-    reports = report === null ? [] : [report];
+    // named-hermes-profiles 8.3: tras la línea de control, la del advisor (pendiente con --advisor-pending).
+    reports = report === null ? [] : [report, advisor ?? advisorPending('control')];
   }
   if (hooks.afterBase === undefined) {
     // fabrica-verificable §D6: sin terminal, el tracker solo se declara con --declare-tracker; --yes a solas nombra el hueco.
