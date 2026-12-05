@@ -197,3 +197,33 @@ describe('fabrica-verificable 1.3 — el check decide por la evidencia del dueñ
     expect(creating(hermes.calls)).toEqual([]);
   });
 });
+
+describe('enroll --yes nombra por qué la identidad queda pendiente', () => {
+  const soulFile = (): string => path.join(profileDir(), 'SOUL.md');
+
+  it('un bloque marcado cuyo hash no está en el historial se informa como editado, no como sin adoptar', async () => {
+    await completeProfile();
+    const original = await fs.readFile(soulFile(), 'utf8');
+    await fs.writeFile(soulFile(), original.replace('Nunca apruebas', 'Sí apruebas'));
+    const outcome = await runEnroll(h.root, { mode: 'yes', host: hermes.host });
+    const text = outcome.lines.join('\n');
+    expect(outcome.code, text).toBe(1);
+    expect(outcome.stage).toBe('identity');
+    expect(outcome.pending).toBe(true);
+    expect(text).toContain('[FAIL] identidad: editado; el bloque no coincide con el historial; ');
+    expect(text).not.toContain('sin adoptar');
+  });
+
+  it('un SOUL.md sin bloque gestionado en un perfil existente se informa como sin adoptar', async () => {
+    await completeProfile();
+    await fs.writeFile(soulFile(), '# Identidad propia del operador\n');
+    const outcome = await runEnroll(h.root, { mode: 'yes', host: hermes.host });
+    const text = outcome.lines.join('\n');
+    expect(outcome.code, text).toBe(1);
+    expect(outcome.stage).toBe('identity');
+    expect(outcome.pending).toBe(true);
+    expect(text).toContain('[FAIL] identidad: sin adoptar; ');
+    expect(text).not.toContain('editado; el bloque no coincide');
+    expect(await fs.readFile(soulFile(), 'utf8')).toBe('# Identidad propia del operador\n');
+  });
+});

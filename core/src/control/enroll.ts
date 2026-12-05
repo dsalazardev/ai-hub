@@ -510,6 +510,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
   const profileExists = await exists(profileDir);
   let createdThisRun = false;
   let identityPending: string | null = null;
+  let identityReason: 'edited' | 'unmarked' | null = null;
   if (profileExists) {
     const collision = await tokenCollision(home, profileDir);
     if (collision !== null) {
@@ -551,6 +552,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
         });
         if (soul.state === 'pending') {
           identityPending = soul.action;
+          identityReason = soul.reason;
           return { status: 1, stdout: '', stderr: soul.action ?? 'identidad pendiente' };
         }
         return undefined;
@@ -618,7 +620,9 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
         if (step.stage === 'identity' && identityPending !== null) {
           const saved = Boolean((await readEnv(envFile)).DISCORD_BOT_TOKEN);
           lines[lines.length - 1] = `[PENDIENTE] ${step.label}`;
-          lines.push(`[FAIL] identidad: sin adoptar; ${identityPending}`);
+          // Un bloque marcado cuyo hash no está en SOUL_HISTORY no es «sin adoptar»: está editado.
+          const why = identityReason === 'edited' ? 'editado; el bloque no coincide con el historial' : 'sin adoptar';
+          lines.push(`[FAIL] identidad: ${why}; ${identityPending}`);
           return {
             code: 1,
             lines,
