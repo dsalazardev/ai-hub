@@ -25,7 +25,7 @@ import { harness, type Harness } from './control-harness.js';
 let h: Harness;
 let hermes: FakeHermes;
 let discord: FakeDiscord;
-const CONNECT = ['--preset-only', '--yes', '--connect-hermes', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
+const CONNECT = ['--preset-only', '--yes', '--connect-hermes', '--advisor-pending', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
 
 beforeEach(async () => {
   h = await harness();
@@ -52,7 +52,8 @@ async function init(extra: Record<string, unknown> = {}, stdin = `${BOT_TOKEN}\n
     ...extra,
   });
   const text = [...sink.out, ...sink.err].join('\n');
-  const status = sink.out.at(-1) ?? '';
+  // named-hermes-profiles 8.3: la línea de control va seguida de la del advisor (pendiente con --advisor-pending).
+  const status = sink.out.findLast((line) => line.startsWith('ai-hub-integration: name=control')) ?? '';
   return { code, out: sink.out, err: sink.err, text, status };
 }
 
@@ -203,7 +204,7 @@ describe('init-fiabilidad 8.11 — fallo y recuperación de punta a punta', () =
     await fs.writeFile(ideaPath, 'Una idea que sobrevive al fallo.\n');
     const argv = [
       '--preset-only', '--yes', '--idea-file', ideaPath,
-      '--connect-hermes', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin',
+      '--connect-hermes', '--advisor-pending', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin',
     ];
     const failed = await init({}, `${BOT_TOKEN}\n`, argv);
     expect(failed.code, failed.text).toBe(0);

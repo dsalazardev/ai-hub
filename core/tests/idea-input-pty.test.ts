@@ -14,6 +14,7 @@ import {
   loadNodePty,
   nodePtyChild,
   pipeChild,
+  shellPrompt,
   withPty,
 } from './pty-harness.js';
 
@@ -28,6 +29,20 @@ describe('idea-input — arnés withPty (1.6)', () => {
   it('el timeout por defecto es 45 s, por debajo del timeout del test', () => {
     expect(PTY_TIMEOUT_MS).toBe(45_000);
     expect(PTY_TIMEOUT_MS).toBeLessThan(PROBE.timeout);
+  });
+
+  it('pty-prompt-robustness 1.2: el prompt se reconoce aunque le sigan secuencias de control en el mismo trozo', () => {
+    // Cola capturada en la corrida que agotó los 45 s (2026-12-04): prompt, ESC[1C, título OSC y ESC[?25h.
+    const prompt = '\u001b[?9001h\u001b[?1004h\u001b[?25l\u001b[2J\u001b[m\u001b[HPS C:\\Users\\USUARIO\\AppData\\Local\\Temp\\aihub-pty-ROREH8>';
+    const tail = '\u001b[1C\u001b]0;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\u0007\u001b[?25h';
+    const windows = shellPrompt('win32');
+    expect(/PS .*> ?$/m.test(prompt + tail)).toBe(false);
+    expect(windows.test(prompt + tail)).toBe(true);
+    expect(windows.test(prompt)).toBe(true);
+    expect(windows.test(`${prompt} hola`)).toBe(false);
+    const posix = shellPrompt('linux');
+    expect(posix.test('usuario@host:~$ \u001b]0;bash\u001b\\')).toBe(true);
+    expect(posix.test('$ eco')).toBe(false);
   });
 
   it('un hijo que nunca responde falla por timeout, se mata y no queda vivo', PROBE, async () => {
@@ -151,7 +166,7 @@ async function shellProbe(paste: string, options: { ctrlCAt?: number } = {}): Pr
         rows: 50,
       }),
     async (session) => {
-      await session.waitFor(windows ? /PS .*> ?$/m : /\$ ?$/m);
+      await session.waitFor(shellPrompt());
       session.child.write(`node "${DRIVER}" "${CORE}" "${root}"\r`);
       await session.waitFor('Ctrl+D o');
       let cancelled = false;

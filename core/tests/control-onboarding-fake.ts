@@ -46,6 +46,8 @@ export interface InjectedFailure {
 }
 
 export interface FakeHermes {
+  /** Perfiles cuyo `profile create` falla (named-hermes-profiles 8.2: el advisor falla tras completar el control). */
+  failCreate: Set<string>;
   host: ResolverHost;
   home: string;
   calls: string[][];
@@ -58,6 +60,8 @@ export interface FakeHermes {
    * el dueño del listener (`gateway/run_adapters.py:1314-1321`).
    */
   topology: 'dedicated' | 'multiplex';
+  /** named-hermes-profiles: perfil con gateway propio en `dedicated` (el de control configurado). */
+  standaloneOwner: string;
   /** Estado del listener tal como lo cargó el último arranque del gateway (no el archivo actual). */
   listener: { loaded: boolean; port: number | null; secretFromEnv: boolean };
   /** Otro proceso ocupa el puerto: la sonda responde con un documento ajeno. */
@@ -74,6 +78,8 @@ export interface FakeHermes {
   crashAfter: string | null;
   routes: Set<string>;
   crons: Set<string>;
+  /** Jobs en pausa (`cron pause|resume`, verificado desde Hermes 0.23.4). */
+  paused: Set<string>;
 }
 
 /** Clave de un comando: `profile create`, `gateway status`, `webhook subscribe` (sin `-p <perfil>`). */
@@ -133,7 +139,9 @@ export async function fakeHermes(root: string, version = '0.23.0'): Promise<Fake
     calls: [],
     fail: new Set(),
     failOn: new Map(),
+    failCreate: new Set(),
     topology: 'dedicated',
+    standaloneOwner: 'hermes-control',
     listener: { loaded: false, port: null, secretFromEnv: false },
     portOccupied: false,
     routesWithoutSecret: new Set(),
@@ -144,11 +152,12 @@ export async function fakeHermes(root: string, version = '0.23.0'): Promise<Fake
     crashAfter: null,
     routes: new Set(),
     crons: new Set(),
+    paused: new Set(),
   };
   const { routes, crons } = state;
   /** Store (perfil) sobre el que actúa un comando: `-p <perfil>` o `default`. */
   const storeOf = (args: string[]): string => (args[0] === '-p' ? args[1] : 'default');
-  const ownerProfile = (): string => (state.topology === 'multiplex' ? 'default' : 'hermes-control');
+  const ownerProfile = (): string => (state.topology === 'multiplex' ? 'default' : state.standaloneOwner);
   /** El gateway lee su configuración al arrancar: bloque de `config.yaml` y overrides del `.env` (`config_env.py:132-141`). */
   const reloadListener = async (): Promise<void> => {
     const dir = profileHome(state.home, ownerProfile());
@@ -184,11 +193,21 @@ export async function fakeHermes(root: string, version = '0.23.0'): Promise<Fake
       return ok(`Hermes Agent v${version} (2026.9.24) · stable`);
     }
     if (args[0] === 'profile' && args[1] === 'create') {
+      if (state.failCreate.has(args[2])) {
+        return { status: 4, stdout: '', stderr: 'profile create failed' };
+      }
       const dir = path.join(state.home, 'profiles', args[2]);
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, '.env'), DEFAULT_PROFILE_ENV, { flag: 'wx' }).catch(() => undefined);
       await fs.writeFile(path.join(dir, 'SOUL.md'), DEFAULT_SOUL, { flag: 'wx' }).catch(() => undefined);
       return ok();
+    }
+    // named-hermes-profiles: borrado explícito de un perfil (subcomando sin verificar en Hermes real).
+    if (args[0] === 'profile' && args[1] === 'delete') {
+      const dir = path.join(state.home, 'profiles', args[2]);
+      const present = await fs.access(dir).then(() => true, () => false);
+      await fs.rm(dir, { recursive: true, force: true });
+      return present ? ok() : { status: 1, stdout: '', stderr: 'profile not found' };
     }
     const sub = args[0] === '-p' ? args.slice(2) : args;
     const store = storeOf(args);
@@ -230,6 +249,17 @@ export async function fakeHermes(root: string, version = '0.23.0'): Promise<Fake
     if (sub[0] === 'cron' && sub[1] === 'create') {
       crons.add(sub[sub.indexOf('--name') + 1]);
       return ok();
+    }
+    if (sub[0] === 'cron' && (sub[1] === 'pause' || sub[1] === 'resume')) {
+      if (!crons.has(sub[2])) {
+        return { status: 1, stdout: '', stderr: 'job not found' };
+      }
+      (sub[1] === 'pause' ? state.paused.add.bind(state.paused) : state.paused.delete.bind(state.paused))(sub[2]);
+      return ok();
+    }
+    if (sub[0] === 'cron' && sub[1] === 'remove') {
+      state.paused.delete(sub[2]);
+      return crons.delete(sub[2]) ? ok() : { status: 1, stdout: '', stderr: 'job not found' };
     }
     return { status: 2, stdout: '', stderr: 'unknown' };
   };

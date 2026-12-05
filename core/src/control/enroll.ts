@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { replaceManagedScript, scriptState } from './scripts.js';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parseDotenv } from '../env/dotenv.js';
@@ -20,6 +21,9 @@ import { ensureSoulIdentity, inspectSoulIdentity, setAsideSoulAction, soulNeedsS
 import { redactedCause } from './redact.js';
 import { ENROLL_ACTION, RETAKE_ACTION, RETAKE_PROVIDE } from '../cli/integrations.js';
 import type { RunResult } from '../speckit/runner.js';
+import { findingLine, scanPollScripts } from './orphans.js';
+import { DEFAULT_CONTROL_PROFILE, LEGACY_HOST_NAMES, profiles, projectHostNames, type ProjectHostNames } from './profiles.js';
+import { recordedRepo, sameRoot } from './unenroll.js';
 
 /**
  * `ai-hub control enroll`: instala en Hermes el lado operativo del plano de control (perfil, skill, scripts,
@@ -27,10 +31,8 @@ import type { RunResult } from '../speckit/runner.js';
  * lo que falta; `--check` comprueba las credenciales de Discord del perfil por presencia. Nunca imprime ni
  * escribe secretos: ni el token del bot, ni el secreto del webhook (Hermes lo genera y lo guarda él).
  */
-export const PROFILE = 'hermes-control';
-export const ROUTE = 'ai-hub-gitlab';
-export const CRON_NAME = 'ai-hub-control-poll';
-export const SKILL_NAME = 'ai-hub-control';
+/** Nombre por defecto del perfil de control; el efectivo sale de `profiles(manifest)` (named-hermes-profiles). */
+export const PROFILE = DEFAULT_CONTROL_PROFILE;
 /** Comprobación que espera a un gateway que acaba de reiniciarse (fabrica-verificable §D2). */
 export const CHECK_WAIT_ACTION = 'ai-hub control enroll --check --wait';
 export const DISCORD_KEYS = ['DISCORD_BOT_TOKEN', 'DISCORD_ALLOWED_USERS', 'DISCORD_ALLOWED_CHANNELS'] as const;
@@ -133,7 +135,7 @@ async function tokenCollision(home: string, profileDir: string): Promise<string 
   const others: Array<[string, string]> = [['default', path.join(home, '.env')]];
   const profiles = await fs.readdir(path.join(home, 'profiles'), { withFileTypes: true }).catch(() => []);
   for (const entry of profiles) {
-    if (entry.isDirectory() && entry.name !== PROFILE) {
+    if (entry.isDirectory() && entry.name !== path.basename(profileDir)) {
       others.push([entry.name, path.join(home, 'profiles', entry.name, '.env')]);
     }
   }
@@ -145,8 +147,51 @@ async function tokenCollision(home: string, profileDir: string): Promise<string 
   return null;
 }
 
-async function render(template: string, repo: string): Promise<string> {
-  return (await readTemplate(template)).split('__AI_HUB_REPO__').join(repo.replace(/\\/g, '/'));
+/** Variables de una plantilla de Hermes además del repositorio: perfil, job y marca de aviso único del poll. */
+export interface TemplateVars {
+  profile?: string;
+  job?: string;
+  mark?: string;
+  /** Skill y canal del proyecto (named-hermes-profiles D3: una skill por proyecto en el perfil). */
+  skill?: string;
+  channel?: string;
+}
+
+export async function render(template: string, repo: string, vars: TemplateVars = {}): Promise<string> {
+  const slash = (value: string) => value.replace(/\\/g, '/');
+  let text = (await readTemplate(template)).split('__AI_HUB_REPO__').join(slash(repo));
+  for (const [key, value] of [['__AI_HUB_PROFILE__', vars.profile], ['__AI_HUB_JOB__', vars.job], ['__AI_HUB_MARK__', vars.mark], ['__AI_HUB_SKILL__', vars.skill], ['__AI_HUB_CHANNEL__', vars.channel]] as const) {
+    if (value !== undefined) {
+      text = text.split(key).join(slash(value));
+    }
+  }
+  return text;
+}
+
+/** Marca de aviso único del script de poll (host-profiles › Retiring is part of the installation). */
+export function orphanMark(scripts: string, script: string): string {
+  return path.join(scripts, `.${script}.orphan-notified`);
+}
+
+/** Variables del script de poll de esta raíz. */
+export function pollVars(profileDir: string, profile: string, job: string, script = 'control-poll.sh'): TemplateVars {
+  return { profile, job, mark: orphanMark(path.join(profileDir, 'scripts'), script) };
+}
+
+/** Variables de la skill de este proyecto: su nombre y el canal de control que atiende. */
+export function skillVars(names: ProjectHostNames, channelId: string | undefined): TemplateVars {
+  return { skill: names.skill, channel: channelId ?? '(sin canal declarado en manifest.control.channelId)' };
+}
+
+/** Paso de un script gestionado: crea si falta, sustituye con copia si está desactualizado y respeta uno ajeno. */
+async function scriptStep(file: string, rendered: string, repo: string, kind = 'script', targetId = 'hermes-profile-scripts'): Promise<{ label: string; present: boolean; create: () => Promise<void> }> {
+  const { state, text } = await scriptState(file, rendered, repo);
+  const suffix = state === 'outdated' ? ' (desactualizado: se sustituye con copia previa)' : state === 'unmanaged' ? ' (no gestionado: sin marca de AI-Hub; se deja intacto)' : '';
+  return {
+    label: `${kind}: ${file}${suffix}`,
+    present: state === 'current' || state === 'unmanaged',
+    create: async () => (state === 'outdated' && text !== null ? replaceManagedScript(file, rendered, text, targetId) : writeIfMissing(file, rendered)),
+  };
 }
 
 async function writeIfMissing(file: string, content: string): Promise<void> {
@@ -164,13 +209,14 @@ async function knownSecrets(home: string, envFile: string, extra: readonly strin
   return [...values, ...extra].filter((value) => value.trim() !== '');
 }
 
-async function profileCommand(cli: HermesCli, args: string[]): Promise<{ ok: boolean; stdout: string }> {
-  const result = await cli.run(['-p', PROFILE, ...args]);
+async function profileCommand(cli: HermesCli, profile: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
+  const result = await cli.run(['-p', profile, ...args]);
   return { ok: result.status === 0, stdout: result.stdout };
 }
 
 export async function runEnroll(root: string, options: EnrollOptions): Promise<EnrollOutcome> {
   const manifest = (await loadManifestContext(root)).manifest;
+  const profile = profiles(manifest).control;
   let settings: Awaited<ReturnType<typeof requireSettings>>;
   try {
     settings = await requireSettings(manifest);
@@ -180,6 +226,8 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     }
     throw error;
   }
+  // named-hermes-profiles D3: el script y el job de poll y la ruta de GitLab de ESTE proyecto; el par heredado no se toca.
+  const names = projectHostNames(profile, manifest.project.id, settings.pollJob);
   // webhook-operativo 4.1: Hermes ausente o viejo es una etapa con su código, no una excepción.
   let cli: HermesCli;
   try {
@@ -199,9 +247,9 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     throw error;
   }
   const home = hermesHome(options.host);
-  const profileDir = path.join(home, 'profiles', PROFILE);
+  const profileDir = path.join(home, 'profiles', profile);
   const envFile = path.join(profileDir, '.env');
-  const lines = [`Hermes ${cli.version} · ${cli.path}`, `Perfil ${PROFILE} · ${profileDir}`, `  .env del perfil: ${envFile} (lo rellena la persona; ai-hub no lo lee ni lo escribe salvo para comprobar claves)`];
+  const lines = [`Hermes ${cli.version} · ${cli.path}`, `Perfil ${profile} · ${profileDir}`, `  .env del perfil: ${envFile} (lo rellena la persona; ai-hub no lo lee ni lo escribe salvo para comprobar claves)`];
 
   if (options.mode === 'check') {
     type CheckState = 'ok' | 'fail' | 'nv';
@@ -239,43 +287,84 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     }
     const collision = profilePresent ? await tokenCollision(home, profileDir) : null;
     if (collision !== null) {
-      add('DISCORD_BOT_TOKEN', 'fail', `DISCORD_BOT_TOKEN: es el mismo bot que el perfil "${collision}"; crea un bot propio para ${PROFILE}`, 'env', ENROLL_ACTION);
+      add('DISCORD_BOT_TOKEN', 'fail', `DISCORD_BOT_TOKEN: es el mismo bot que el perfil "${collision}"; crea un bot propio para ${profile}`, 'env', ENROLL_ACTION);
     }
 
     const channelId = settings.channelId;
     const homeChannel = env.DISCORD_HOME_CHANNEL?.trim();
     const allowedChannels = (env.DISCORD_ALLOWED_CHANNELS ?? '').split(/[\s,;]+/).filter(Boolean);
-    const channelOk = channelId !== undefined && homeChannel === channelId && allowedChannels.includes(channelId);
+    // named-hermes-profiles D3: el perfil puede servir a varios proyectos; basta con que este canal sea uno de los suyos.
+    const channelOk = channelId !== undefined && Boolean(homeChannel) && allowedChannels.includes(channelId);
     add(
       'canal',
       channelOk ? 'ok' : 'fail',
       channelOk
-        ? `canal: ${channelId} coincide con manifest.control`
+        ? `canal: ${channelId} está en DISCORD_ALLOWED_CHANNELS`
         : channelId === undefined
           ? 'canal: falta manifest.control.channelId'
-          : `canal: ${homeChannel ?? 'ausente'} no coincide con manifest.control.channelId=${channelId} o no está en DISCORD_ALLOWED_CHANNELS`,
+          : `canal: manifest.control.channelId=${channelId} no está en DISCORD_ALLOWED_CHANNELS o falta DISCORD_HOME_CHANNEL`,
       'env',
       ENROLL_ACTION,
     );
     const allowedUsers = (env.DISCORD_ALLOWED_USERS ?? '').split(/[\s,;]+/).filter(Boolean).sort();
     const expectedUsers = [...settings.approvers].sort();
-    const approversOk = expectedUsers.length > 0 && allowedUsers.join(',') === expectedUsers.join(',');
+    const approversOk = expectedUsers.length > 0 && expectedUsers.every((user) => allowedUsers.includes(user));
     add(
       'aprobadores',
       approversOk ? 'ok' : 'fail',
       approversOk
-        ? `aprobadores: coinciden con manifest.control (${expectedUsers.length})`
-        : 'aprobadores: DISCORD_ALLOWED_USERS no coincide con manifest.control.approvers',
+        ? `aprobadores: los ${expectedUsers.length} de manifest.control están en DISCORD_ALLOWED_USERS`
+        : 'aprobadores: falta en DISCORD_ALLOWED_USERS algún id de manifest.control.approvers',
       'env',
       ENROLL_ACTION,
     );
 
-    const skillFile = path.join(profileDir, 'skills', SKILL_NAME, 'SKILL.md');
-    const skillPresent = await exists(skillFile);
-    add('skill', skillPresent ? 'ok' : 'fail', skillPresent ? `skill: ${skillFile}` : `skill: falta ${skillFile}`, 'skill', ENROLL_ACTION);
-    const scriptFiles = [path.join(scriptsDir(profileDir), 'control-poll.sh'), path.join(scriptsDir(profileDir), 'gitlab-route.sh')];
-    const scriptsPresent = (await Promise.all(scriptFiles.map((file) => exists(file)))).every(Boolean);
-    add('scripts', scriptsPresent ? 'ok' : 'fail', scriptsPresent ? 'scripts: control-poll.sh y gitlab-route.sh' : 'scripts: falta control-poll.sh o gitlab-route.sh', 'scripts', ENROLL_ACTION);
+    const skillFile = path.join(profileDir, 'skills', names.skill, 'SKILL.md');
+    const { state: skillState } = await scriptState(skillFile, await render('hermes/SKILL.md', root, skillVars(names, settings.channelId)), root);
+    add(
+      'skill',
+      skillState === 'current' || skillState === 'unmanaged' ? 'ok' : 'fail',
+      skillState === 'current' ? `skill: ${skillFile}` : skillState === 'absent' ? `skill: falta ${skillFile}` : skillState === 'outdated' ? `skill: ${skillFile} desactualizada` : `skill: ${skillFile} no gestionada (sin marca de AI-Hub; no se toca)`,
+      'skill',
+      ENROLL_ACTION,
+    );
+    // named-hermes-profiles D3: la skill única de 0.17–0.18 atiende cualquier canal del perfil; se informa, nunca se
+    // reemplaza, y solo `unenroll --legacy` la retira si es de esta raíz.
+    const legacySkill = await recordedRepo(path.join(profileDir, 'skills', LEGACY_HOST_NAMES.skill, 'SKILL.md'));
+    if (legacySkill?.managed) {
+      const own = legacySkill.repo !== null && sameRoot(legacySkill.repo, root);
+      add(
+        'skill heredada',
+        'ok',
+        own
+          ? `skill heredada: skills/${LEGACY_HOST_NAMES.skill} es la de 0.17–0.18 de esta raíz y atiende todos los canales; no se reemplaza: retírala con ai-hub control unenroll --legacy`
+          : `skill heredada: skills/${LEGACY_HOST_NAMES.skill} pertenece a ${legacySkill.repo ?? '(sin raíz)'}; no se toca`,
+        'skill',
+      );
+    }
+    // R-013 (4.26): ausente o desactualizado falla; sin marca es de la persona y se informa sin tocarlo.
+    const scriptNotes: string[] = [];
+    let scriptsOk = true;
+    for (const [name, template, vars] of [
+      [names.script, 'control-poll.sh', pollVars(profileDir, profile, settings.pollJob, names.script)],
+      [names.routeScript, 'gitlab-route.sh', {}],
+    ] as const) {
+      const { state } = await scriptState(path.join(scriptsDir(profileDir), name), await render(`hermes/${template}`, root, vars), root);
+      if (state === 'absent' || state === 'outdated') {
+        scriptsOk = false;
+      }
+      scriptNotes.push(state === 'current' ? name : `${name} ${state === 'absent' ? 'falta' : state === 'outdated' ? 'desactualizado' : 'no gestionado (sin marca de AI-Hub; no se toca)'}`);
+    }
+    add('scripts', scriptsOk ? 'ok' : 'fail', `scripts: ${scriptNotes.join(', ')}`, 'scripts', ENROLL_ACTION);
+    // named-hermes-profiles 4.1: scripts de poll de otra raíz. Uno de este proyecto con otra raíz falla; uno huérfano
+    // de otro proyecto se informa con su limpieza manual. Solo lectura de los scripts gestionados.
+    for (const finding of await scanPollScripts(home, [profile], root, manifest.project.id)) {
+      const line = findingLine(finding);
+      if (line !== null) {
+        const component = finding.kind === 'stale' ? 'raíz del script' : finding.kind === 'legacy' ? 'par heredado' : 'script huérfano';
+        add(component, finding.kind === 'stale' ? 'fail' : 'ok', line, 'scripts', finding.kind === 'stale' ? ENROLL_ACTION : undefined);
+      }
+    }
     const identity = await inspectSoulIdentity(profileDir);
     const identityFile = path.join(profileDir, 'SOUL.md');
     const identitySaved = Boolean(env.DISCORD_BOT_TOKEN);
@@ -296,7 +385,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     // `doctor`. La ruta se lee del store del dueño; `webhook list` es un contraste y su fallo, un aviso. Nada de esto
     // escribe ni reinicia. Sin gateway instalado (o con él parado y sin evidencia) el webhook no es verificable.
     const probe = options.host.probeWebhook ?? ((port: number) => probeWebhook(port));
-    let view = await resolveListener({ cli: profilePresent ? cli : null, home, profile: PROFILE, route: ROUTE, probe });
+    let view = await resolveListener({ cli: profilePresent ? cli : null, home, profile: profile, route: names.route, probe });
     const waiting = options.wait !== undefined && options.wait !== false;
     if (waiting && view.gateway === 'running' && view.block.kind === 'enabled' && view.health !== 'listening' && view.health !== 'foreign') {
       // fabrica-verificable §D2: la misma espera del enrolamiento, sin escribir ni reiniciar nada.
@@ -310,7 +399,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
         lines.push(cap.notice);
       }
       await waitForWebhook(probe, view.block.port, { totalMs: cap.ms, onProgress: options.notify ?? ((line: string) => lines.push(line)) });
-      view = await resolveListener({ cli, home, profile: PROFILE, route: ROUTE, probe });
+      view = await resolveListener({ cli, home, profile: profile, route: names.route, probe });
     }
     const gatewayState = profilePresent ? view.gateway : 'not-installed';
     const notices: string[] = [...view.notices];
@@ -351,15 +440,15 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
       }
     }
     if (view.route === 'present') {
-      add('ruta', 'ok', `ruta: ${ROUTE}`, 'webhook-route');
+      add('ruta', 'ok', `ruta: ${names.route}`, 'webhook-route');
     } else if (gatewayState === 'not-installed') {
-      add('ruta', 'nv', `ruta: ${ROUTE} no verificable sin gateway instalado`, 'webhook-route');
+      add('ruta', 'nv', `ruta: ${names.route} no verificable sin gateway instalado`, 'webhook-route');
     } else {
-      add('ruta', 'fail', `ruta: ${ROUTE} no listada`, 'webhook-route', ENROLL_ACTION);
+      add('ruta', 'fail', `ruta: ${names.route} no listada`, 'webhook-route', ENROLL_ACTION);
     }
-    const crons = profilePresent ? await profileCommand(cli, ['cron', 'list']) : { ok: false, stdout: '' };
-    const cronOk = crons.ok && listed(crons.stdout, CRON_NAME);
-    add('cron', cronOk ? 'ok' : 'fail', cronOk ? `cron: ${CRON_NAME}` : `cron: ${CRON_NAME} no listado`, 'cron', ENROLL_ACTION);
+    const crons = profilePresent ? await profileCommand(cli, profile, ['cron', 'list']) : { ok: false, stdout: '' };
+    const cronOk = crons.ok && listed(crons.stdout, settings.pollJob);
+    add('cron', cronOk ? 'ok' : 'fail', cronOk ? `cron: ${settings.pollJob}` : `cron: ${settings.pollJob} no listado`, 'cron', ENROLL_ACTION);
 
     let modelState: CheckState = 'nv';
     let modelLine = 'modelo: config.yaml ausente, ilegible o model vacío';
@@ -424,25 +513,25 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
   if (profileExists) {
     const collision = await tokenCollision(home, profileDir);
     if (collision !== null) {
-      return { code: 1, lines: [...lines, `[FAIL] colisión de token de bot: ${PROFILE} comparte DISCORD_BOT_TOKEN con el perfil "${collision}"; no se escribe nada`] };
+      return { code: 1, lines: [...lines, `[FAIL] colisión de token de bot: ${profile} comparte DISCORD_BOT_TOKEN con el perfil "${collision}"; no se escribe nada`] };
     }
   }
-  const crons = profileExists ? await profileCommand(cli, ['cron', 'list']) : { ok: false, stdout: '' };
+  const crons = profileExists ? await profileCommand(cli, profile, ['cron', 'list']) : { ok: false, stdout: '' };
   const scripts = scriptsDir(profileDir);
   const run = async (args: string[]): Promise<RunResult | void> => {
     const result = await cli.run(args);
     return result.status === 0 ? undefined : result;
   };
-  const routeLabel = `webhook: ${ROUTE} → discord (deliver-only, script gitlab-route.sh)`;
+  const routeLabel = `webhook: ${names.route} → discord (deliver-only, script ${names.routeScript})`;
   // webhook-operativo (design §D5): el cron y control-poll.sh van antes del webhook; si este falla, queda el tick.
   const steps: Step[] = [
     {
       stage: 'profile',
       piece: 'perfil',
-      label: `perfil: hermes profile create ${PROFILE} --no-skills`,
+      label: `perfil: hermes profile create ${profile} --no-skills`,
       present: profileExists,
       create: async () => {
-        const failed = await run(['profile', 'create', PROFILE, '--no-skills']);
+        const failed = await run(['profile', 'create', profile, '--no-skills']);
         if (!failed) {
           createdThisRun = true;
         }
@@ -470,33 +559,28 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     {
       stage: 'skill',
       piece: 'skill',
-      label: `skill: ${path.join(profileDir, 'skills', SKILL_NAME, 'SKILL.md')}`,
-      present: await exists(path.join(profileDir, 'skills', SKILL_NAME, 'SKILL.md')),
-      create: async () => writeIfMissing(path.join(profileDir, 'skills', SKILL_NAME, 'SKILL.md'), await render('hermes/SKILL.md', root)),
+      // 4.15: la skill también es gestionada, para que una instalación existente reciba la confirmación de cuatro palabras.
+      ...(await scriptStep(path.join(profileDir, 'skills', names.skill, 'SKILL.md'), await render('hermes/SKILL.md', root, skillVars(names, settings.channelId)), root, 'skill', 'hermes-profile-skill')),
     },
     {
       stage: 'scripts',
       piece: 'scripts',
-      label: `script: ${path.join(scripts, 'control-poll.sh')}`,
-      present: await exists(path.join(scripts, 'control-poll.sh')),
-      create: async () => writeIfMissing(path.join(scripts, 'control-poll.sh'), await render('hermes/control-poll.sh', root)),
+      ...(await scriptStep(path.join(scripts, names.script), await render('hermes/control-poll.sh', root, pollVars(profileDir, profile, settings.pollJob, names.script)), root)),
     },
     {
       stage: 'scripts',
       piece: 'scripts',
-      label: `script: ${path.join(scripts, 'gitlab-route.sh')}`,
-      present: await exists(path.join(scripts, 'gitlab-route.sh')),
-      create: async () => writeIfMissing(path.join(scripts, 'gitlab-route.sh'), await render('hermes/gitlab-route.sh', root)),
+      ...(await scriptStep(path.join(scripts, names.routeScript), await render('hermes/gitlab-route.sh', root), root)),
     },
     {
       stage: 'cron',
       piece: 'cron',
-      label: `cron: ${CRON_NAME} cada ${settings.pollMinutes} min → discord (sin agente, script control-poll.sh)`,
-      present: crons.ok && listed(crons.stdout, CRON_NAME),
+      label: `cron: ${settings.pollJob} cada ${settings.pollMinutes} min → discord (sin agente, script ${names.script})`,
+      present: crons.ok && listed(crons.stdout, settings.pollJob),
       create: () =>
         run([
-          '-p', PROFILE, 'cron', 'create', `every ${settings.pollMinutes}m`,
-          '--name', CRON_NAME, '--no-agent', '--script', 'control-poll.sh', '--deliver', 'discord',
+          '-p', profile, 'cron', 'create', `every ${settings.pollMinutes}m`,
+          '--name', settings.pollJob, '--no-agent', '--script', names.script, '--deliver', 'discord',
         ]),
     },
   ];
@@ -563,7 +647,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
       `[crear]    plataforma webhook: bloque platforms.webhook (enabled, extra.port=${DEFAULT_WEBHOOK_PORT}) en el config.yaml del dueño del listener`,
       `[crear]    ${routeLabel}`,
       'GitLab (Settings > Webhooks del proyecto):',
-      `  URL: https://<host-de-hermes>:${DEFAULT_WEBHOOK_PORT}/webhooks/${ROUTE} (con /p/${PROFILE} delante si el listener es del perfil default)`,
+      `  URL: https://<host-de-hermes>:${DEFAULT_WEBHOOK_PORT}/webhooks/${names.route} (con /p/${profile} delante si el listener es del perfil default)`,
       '  Eventos: Issues events (work items) y Merge request events',
       `  Secret token: el que genere Hermes en webhook_subscriptions.json del dueño del listener (ai-hub no lo imprime)`,
       checkHint,
@@ -579,15 +663,15 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     phase = await webhookPhase({
       cli,
       home,
-      profile: PROFILE,
-      route: ROUTE,
+      profile: profile,
+      route: names.route,
       subscribeArgs: [
         '--events', 'Issue Hook,Merge Request Hook',
-        '--script', 'gitlab-route.sh',
+        '--script', names.routeScript,
         '--prompt', '{script_output}',
         '--deliver', 'discord',
         '--deliver-only',
-        '--description', 'ai-hub control ingest (hermes-control)',
+        '--description', `ai-hub control ingest (${profile})`,
       ],
       routeLabel,
       mode: options.mode,
@@ -598,6 +682,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
       profileEnv: await readEnv(envFile),
       ownerEnv: readEnv,
       profileEnvFile: envFile,
+      root,
       lines,
       ...(options.notify ? { notify: options.notify } : {}),
       listed,
@@ -609,7 +694,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     phase = {
       restarted: false,
       port: DEFAULT_WEBHOOK_PORT,
-      topology: { state: 'running', owner: PROFILE, shared: false },
+      topology: { state: 'running', owner: profile, shared: false },
       failure: { stage: 'webhook-platform', headline: `plataforma webhook: ${first}`, cause: [first] },
     };
   }
@@ -659,7 +744,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
   const owner = { urlPath: phase.view!.urlPath, subscriptions: phase.view!.paths.subscriptions };
   lines.push(
     'GitLab (Settings > Webhooks del proyecto):',
-    `  URL: https://<host-de-hermes>:${phase.port}${owner.urlPath(ROUTE)}`,
+    `  URL: https://<host-de-hermes>:${phase.port}${owner.urlPath(names.route)}`,
     '  Eventos: Issues events (work items) y Merge request events',
     `  Secret token: el que generó Hermes, en ${owner.subscriptions} (ai-hub no lo imprime)`,
     checkHint,

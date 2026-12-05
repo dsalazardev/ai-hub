@@ -6,7 +6,7 @@ import type { CliIO } from './types.js';
  * estado, con una línea estable en stdout para scripts y una nota humana en stderr. Estos estados describen la
  * instalación; no son estados de gobierno ni mueven etiquetas.
  */
-export type IntegrationName = 'tracker' | 'control';
+export type IntegrationName = 'tracker' | 'control' | 'advisor';
 export type IntegrationState = 'no-solicitada' | 'completada' | 'pendiente' | 'fallida' | 'no-verificable';
 
 export interface IntegrationReport {
@@ -40,7 +40,7 @@ export const DECLARE_TRACKER_ACTION = 'ai-hub init --yes --declare-tracker';
 /** Acción tras guardar la conexión (token del perfil + `manifest.control`). */
 export const ENROLL_ACTION = 'ai-hub control enroll --yes';
 /** Retomar la conexión antes del punto de guardado (design.md §12.4): el token solo por stdin, nunca como argumento. */
-export const RETAKE_ACTION = 'ai-hub init --yes --connect-hermes --discord-channel <id> --approver <id> --discord-token-stdin';
+export const RETAKE_ACTION = 'ai-hub init --yes --connect-hermes --advisor-pending --discord-channel <id> --approver <id> --discord-token-stdin';
 export const RETAKE_PROVIDE = ['token (entrada estándar o entrada enmascarada)', 'canal', 'aprobador', 'TTL', 'expiración'];
 
 /** Nota humana para un estado no completado: etapa, lo listo, lo que falta y cómo retomarlo. */

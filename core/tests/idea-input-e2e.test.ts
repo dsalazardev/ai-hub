@@ -277,7 +277,7 @@ async function hermesFor(root: string): Promise<{ hermes: FakeHermes; firstCallS
   };
 }
 
-const CONNECT = ['--connect-hermes', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
+const CONNECT = ['--connect-hermes', '--advisor-pending', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin'];
 
 describe('init-fiabilidad 3.1 — IDEA.md junto al seed (SEED-01)', () => {
   it('sin Hermes: --idea-file deja IDEA.md con la idea en su fence y el enlace al seed', async () => {

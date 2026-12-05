@@ -184,7 +184,7 @@
     "agentMemory": { "enum": ["versioned", "ignored"] },
     "agentModels": {
       "type": "object",
-      "propertyNames": { "enum": ["claude", "opencode", "pi", "cursor", "copilot"] },
+      "propertyNames": { "enum": ["claude", "opencode", "pi", "cursor", "copilot", "codex"] },
       "additionalProperties": {
         "type": "object",
         "propertyNames": { "enum": ["light", "balanced", "heavy"] },
@@ -196,20 +196,53 @@
       "required": ["kind", "urlEnv", "tokenEnv"],
       "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["gitlab"] },
+        "kind": { "enum": ["gitlab", "github"] },
         "urlEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
         "tokenEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["claude", "codex", "opencode"] } },
+        "timeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 240 }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branchPrefix": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]{0,30}$" },
+        "base": { "type": "string", "minLength": 1 }
       }
     },
     "control": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$", "description": "named-hermes-profiles: perfil de Hermes del plano de control; sin el campo, hermes-control." },
         "approvers": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]{5,25}$" }, "uniqueItems": true },
         "channelId": { "type": "string", "pattern": "^[0-9]{17,20}$" },
         "ttlHours": { "type": "number", "exclusiveMinimum": 0, "maximum": 720 },
         "expire": { "enum": ["block", "notify"] },
-        "pollMinutes": { "type": "integer", "minimum": 5, "maximum": 1440 }
+        "pollMinutes": { "type": "integer", "minimum": 5, "maximum": 1440 },
+        "pollJob": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+        "labels": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "SC-01: withhold (por defecto) retiene los movimientos de etiqueta sin garantía; unprotected los escribe sin garantía atómica remota (opt-in por proyecto).",
+          "properties": { "mode": { "enum": ["withhold", "unprotected"] } }
+        }
+      }
+    },
+    "advisor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "named-hermes-profiles: perfil del advisor y su canal; los usuarios permitidos viven en el .env del perfil.",
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+        "channelId": { "type": "string", "pattern": "^[0-9]{17,20}$" }
       }
     },
     "speckit": {

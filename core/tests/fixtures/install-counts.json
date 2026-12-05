@@ -1,7 +1,7 @@
 {
   "description": "Cifras medidas en copias temporales con el CLI compilado (node dist/bin/ai-hub.js init --yes [...]); no se calculan a mano. Desde 0.11.0 se miden con --no-speckit: los archivos de Spec Kit no entran en sync.lock.json.",
-  "measuredAt": "2026-11-13",
-  "package": "0.17.0 (verificacion real de la instalacion; re-medidas con el CLI de 0.17.0, idénticas a 0.16.0)",
+  "measuredAt": "2026-12-04",
+  "package": "0.19.0 (named-hermes-profiles; lock, skills de proyecto y agentes re-medidos con el CLI compilado de 0.19.0 en copias temporales con --no-speckit, idénticos a 0.18.0; angularProjectSkills medido: 269 en .ai-hub/skills; speckitCommands de engine.yaml)",
   "commands": {
     "full": "init --yes",
     "presetOnly": "init --yes --preset-only",

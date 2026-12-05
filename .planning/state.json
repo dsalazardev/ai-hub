@@ -1,1 +1,1 @@
-{"version":1,"project":"ai-hub","preset":"generic-ts","activeChange":null,"lane":"feature","phase":"archivado-pendiente-release","tasks":{"total":43,"done":33},"branch":null,"worktree":null,"updatedAt":"2026-11-13T12:10:00.000Z"}
+{"version":1,"project":"ai-hub","preset":"generic-ts","activeChange":"pty-prompt-robustness","lane":"feature","phase":"listo-para-commit","tasks":{"total":3,"done":3},"branch":"codex/harden-harness-orchestration","worktree":null,"updatedAt":"2026-12-05T14:21:18.843Z"}

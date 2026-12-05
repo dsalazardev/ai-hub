@@ -12,6 +12,8 @@ export default defineConfig({
       AI_HUB_CATALOG_INDEX_FILE: CATALOG_INDEX_FILE,
       // webhook-operativo: `doctor` nunca lee el hogar real de Hermes ni sondea su puerto durante las pruebas.
       HERMES_HOME: path.join(os.tmpdir(), 'ai-hub-test-no-hermes-home'),
+      // Locks compartidos (X1) en un directorio de pruebas, nunca en el del usuario real.
+      AI_HUB_LOCK_DIR: path.join(os.tmpdir(), 'ai-hub-test-locks'),
     },
     projects: [
       {
@@ -39,6 +41,9 @@ export default defineConfig({
             // idea-input D9: las sondas de terminal real viven en integration (withPty corta a 45 s; cada it, 90 s).
             'tests/idea-input-pty.test.ts',
             'tests/idea-input-e2e.test.ts',
+            // Entrega: cada caso monta un repositorio git real (worktrees, remoto desnudo, push y merge); medido el
+            // 2026-12-03, varios casos pasan de 10 s aislados (11,2–17,1 s).
+            'tests/delivery.test.ts',
           ],
           testTimeout: 10000,
           hookTimeout: 10000,
@@ -69,6 +74,7 @@ export default defineConfig({
             'tests/adoption.test.ts',
             'tests/idea-input-pty.test.ts',
             'tests/idea-input-e2e.test.ts',
+            'tests/delivery.test.ts',
           ],
           testTimeout: 60000,
           hookTimeout: 60000,

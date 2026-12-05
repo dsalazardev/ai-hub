@@ -8,6 +8,8 @@ import { setControlDeps } from '../src/control/cli.js';
 import { CONTROL_DIR } from '../src/control/ledger.js';
 import { appendRunEvent } from '../src/harness/runs.js';
 import { fakeRunner } from './speckit-fake.js';
+import { loadManifestContext } from '../src/manifest/manifest.js';
+import { profiles, projectHostNames, type ProjectHostNames } from '../src/control/profiles.js';
 import { TOKEN_SENTINEL, type FakeGitlab, type FakeIssue } from './control-fake.js';
 
 /** Consumidor sintético para las fases 3–5 de hermes-control (mismo montaje que `control.test.ts`). */
@@ -18,7 +20,7 @@ export const TEMPLATES = path.resolve(__dirname, '..', 'engine', 'templates', 'h
 export interface Harness {
   root: string;
   cli(argv: string[]): Promise<{ code: number; out: string; err: string }>;
-  consumer(options?: { control?: boolean; expire?: 'block' | 'notify' }): Promise<void>;
+  consumer(options?: { control?: boolean; expire?: 'block' | 'notify'; labels?: 'withhold' | 'unprotected' }): Promise<void>;
   feature(name: string, files?: Record<string, string>): Promise<void>;
   status(feature: string, state: string, run?: string): Promise<void>;
   ledgerText(): Promise<string>;
@@ -37,8 +39,15 @@ export function issue(iid: number, feature: string | null, label: string, extra:
   };
 }
 
-export async function harness(): Promise<Harness> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-control-'));
+/**
+ * `dirName`: la raíz se crea como `<temporal único>/<dirName>`. La identidad del proyecto sale del nombre del
+ * directorio, así que dos raíces con el mismo `dirName` tienen la misma identidad (y un consumidor copiado de una a otra
+ * es equivalente). Sin él, la raíz es el propio temporal, como siempre.
+ */
+export async function harness(options: { dirName?: string } = {}): Promise<Harness> {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-control-'));
+  const root = options.dirName ? path.join(base, options.dirName) : base;
+  await fs.mkdir(root, { recursive: true });
   const cli = async (argv: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
@@ -60,6 +69,8 @@ export async function harness(): Promise<Harness> {
         '  channelId: "987654321098765432"',
         '  ttlHours: 24',
         `  expire: ${options.expire ?? 'block'}`,
+        // SC-01: estas suites prueban el camino de escritura; sin opt-in, los movimientos se retienen.
+        ...(options.labels === 'withhold' ? [] : ['  labels:', '    mode: unprotected']),
         '',
       ].join('\n');
       await fs.appendFile(
@@ -87,9 +98,18 @@ export async function harness(): Promise<Harness> {
     },
     async dispose() {
       setControlDeps({});
-      await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await fs.rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
 }
 
 export { TOKEN_SENTINEL };
+
+/**
+ * named-hermes-profiles D3: el script y el job de poll y la ruta de GitLab que la instalación da a ESTE proyecto, leídos
+ * del manifiesto como los lee el arnés (perfil de control, id del proyecto y `pollJob`).
+ */
+export async function hostNames(root: string): Promise<ProjectHostNames> {
+  const manifest = (await loadManifestContext(root)).manifest;
+  return projectHostNames(profiles(manifest).control, manifest.project.id, manifest.control?.pollJob);
+}

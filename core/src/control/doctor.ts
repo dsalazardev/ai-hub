@@ -1,9 +1,12 @@
 import type { ProjectManifest } from '../manifest/manifest.js';
 import { DECLARE_TRACKER_ACTION } from '../cli/integrations.js';
 import { controlSettings } from './ledger.js';
+import { labelPermit } from './label-policy.js';
 import type { HermesCli } from './hermes.js';
 import { resolveListener } from './listener.js';
 import { probeWebhook, type ProbeResult } from './webhook-config.js';
+import { DEFAULT_CONTROL_PROFILE, LEGACY_HOST_NAMES, profiles } from './profiles.js';
+import { findingLine, scanPollScripts } from './orphans.js';
 
 export interface ControlCheck {
   id: 'control';
@@ -23,6 +26,8 @@ export interface ControlWebhookInput {
   /** Sonda del puerto; por defecto `GET /health` real. */
   probe?: (port: number) => Promise<ProbeResult>;
   profile?: string;
+  /** Ruta de GitLab de este proyecto (named-hermes-profiles D3); sin ella, la heredada. */
+  route?: string;
   /** CLI de Hermes ya resuelto; sin él solo cuentan los archivos y el puerto. */
   cli?: HermesCli | null;
 }
@@ -34,12 +39,12 @@ export interface ControlWebhookInput {
  * camino principal.
  */
 export async function checkControlWebhook(input: ControlWebhookInput): Promise<ControlWebhookCheck> {
-  const profile = input.profile ?? 'hermes-control';
+  const profile = input.profile ?? DEFAULT_CONTROL_PROFILE;
   const view = await resolveListener({
     cli: input.cli ?? null,
     home: input.home,
     profile,
-    route: 'ai-hub-gitlab',
+    route: input.route ?? LEGACY_HOST_NAMES.route,
     probe: input.probe ?? ((port: number) => probeWebhook(port)),
     crossCheckList: false,
   });
@@ -77,4 +82,59 @@ export function checkControl(manifest: ProjectManifest | null): ControlCheck {
     return { id: 'control', ok: true, detail: `aviso: approvers vacío, las aprobaciones están desactivadas · ${summary}` };
   }
   return { id: 'control', ok: true, detail: `${settings.approvers.length} aprobador(es) en Discord · ${summary}` };
+}
+
+export interface ControlLabelsCheck {
+  id: 'control:labels';
+  ok: boolean;
+  detail: string;
+}
+
+/**
+ * Capacidad de escritura de etiquetas (R-004, R-111): `doctor` dice si los movimientos se retienen o se
+ * escriben sin garantía. Nunca presenta una escritura sin garantía como protegida.
+ */
+export function checkControlLabels(manifest: ProjectManifest | null): ControlLabelsCheck | null {
+  if (!manifest || controlSettings(manifest) === null) {
+    return null;
+  }
+  const permit = labelPermit(manifest);
+  if (permit.kind === 'protected') {
+    return { id: 'control:labels', ok: true, detail: `actualización condicional de etiquetas disponible (${permit.capability.evidence})` };
+  }
+  if (permit.kind === 'unprotected') {
+    return {
+      id: 'control:labels',
+      ok: true,
+      detail:
+        'aviso: label_update_unprotected · modo unprotected (opt-in): las etiquetas se escriben sin garantía atómica remota; el lock solo coordina a este host, no la interfaz web, otros hosts ni clientes externos; no cumple #1-C6',
+    };
+  }
+  return {
+    id: 'control:labels',
+    ok: true,
+    detail: 'aviso: label_update_unprotected · el tracker no ofrece actualización condicional verificada: aprobaciones, apply --preapproved y expire con block no mueven etiquetas (retención por defecto)',
+  };
+}
+
+/**
+ * Check `control:scripts` (named-hermes-profiles 4.1): scripts de poll gestionados en los perfiles configurados. Un
+ * script desactualizado de ESTE proyecto falla (su poll apunta a otra raíz); uno huérfano de otro proyecto se informa
+ * con su limpieza manual sin fallar. Solo lectura; sin scripts gestionados no hay check.
+ */
+export interface ControlScriptsCheck {
+  id: 'control:scripts';
+  ok: boolean;
+  detail: string;
+}
+
+export async function checkControlScripts(input: { home: string; root: string; manifest: ProjectManifest }): Promise<ControlScriptsCheck | null> {
+  const names = profiles(input.manifest);
+  const findings = await scanPollScripts(input.home, [names.control, names.advisor], input.root, input.manifest.project.id);
+  if (findings.length === 0) {
+    return null;
+  }
+  const notes = findings.map(findingLine).filter((line): line is string => line !== null);
+  const stale = findings.some((finding) => finding.kind === 'stale');
+  return { id: 'control:scripts', ok: !stale, detail: notes.length > 0 ? notes.join('; ') : `scripts de poll al día (${findings.length})` };
 }

@@ -17,16 +17,20 @@ import {
   type ConnectAnswers,
   type DiscordFetch,
 } from './onboard.js';
-import { PROFILE } from './enroll.js';
+import { pollJobName, pollScriptName, profileNameProblem, profiles, projectHostNames, type ProfileNames, type ProfileRole, type ProjectHostNames } from './profiles.js';
+import { loadManifestContext } from '../manifest/manifest.js';
 import { canExecute, HermesNotFoundError, HermesVersionError, hermesHome, resolveHermes, type ResolverHost } from './hermes.js';
 import { DEFAULT_TTL_HOURS } from './ledger.js';
 import { RETAKE_ACTION, RETAKE_PROVIDE, type IntegrationReport } from '../cli/integrations.js';
 import type { ConnectOutcome } from './onboard.js';
+import { ADVISOR_ACTION, advisorPending, runAdvisorStep, writeManifestAdvisor, type AdvisorAnswers } from '../advisor/enroll.js';
 
 /** Resultado de un paso de control: su código (API del paso) y el informe de integración para `init`. */
 export interface StepResult {
   code: number;
   report: IntegrationReport | null;
+  /** Integración `advisor` (named-hermes-profiles 8.2), separada de la de control. */
+  advisor?: IntegrationReport | null;
 }
 
 const NOT_REQUESTED: IntegrationReport = { name: 'control', state: 'no-solicitada', stage: null, action: null };
@@ -74,6 +78,9 @@ export function contextHost(ctx: CliContext): ResolverHost {
 export const LATER_LINE = 'control: Hermes no detectado; cuando lo instales, conecta el plano de control con ai-hub control enroll';
 const SKIPPED = 'control: paso saltado; no se escribió nada';
 const CANCELLED = 'control: cancelado; no se escribió nada';
+/** named-hermes-profiles (host-profiles › The installation is cancelable): una cancelación tras aceptar el paso no deja
+ * ninguna línea de integración de control ni de advisor; saltar en la entrada sigue siendo `no-solicitada`. */
+const CANCELLED_RESULT = { code: 0, report: null } as const;
 
 export interface EntryContext {
   /** Dueño del listener cuando es otro perfil (multiplexor): la pregunta lo nombra y aceptarla es el consentimiento. */
@@ -88,7 +95,7 @@ export function entryQuestion(version: string, context: EntryContext = {}): stri
     ? ` (aquí, el perfil "${context.sharedOwner}": la activa para todos los perfiles que sirve su gateway, y reiniciarlo corta sus sesiones)`
     : '';
   const legacy = context.legacyKeys ? ' mueve WEBHOOK_ENABLED y WEBHOOK_PORT del .env a ese config.yaml tras una copia del .env,' : '';
-  return `Hermes v${version} detectado. ¿Conectar el plano de control ahora? Crea el perfil hermes-control con TU bot, escribe su .env (token del bot, usuarios y canales permitidos), su skill, sus scripts y el bloque gestionado de SOUL.md, habilita la plataforma webhook con el bloque platforms.webhook en el config.yaml del perfil dueño del listener${owner},${legacy} crea la ruta del webhook y el cron, y reinicia el gateway de Hermes si está instalado. (escribe "s" para conectar; vacío = saltar)`;
+  return `Hermes v${version} detectado. ¿Conectar el plano de control ahora? Crea dos perfiles de Hermes con los nombres que elijas a continuación, cada uno con SU bot: el de control (aprueba) y el advisor (consulta y prepara borradores; inerte hasta verificar el aislamiento). Escribe el .env de cada uno (token del bot, usuarios y canales permitidos), su skill y el bloque gestionado de SOUL.md, y del de control sus scripts; habilita la plataforma webhook con el bloque platforms.webhook en el config.yaml del perfil dueño del listener${owner},${legacy} crea la ruta del webhook y el cron, y reinicia el gateway de Hermes si está instalado. (escribe "s" para conectar; vacío = saltar)`;
 }
 
 export function ownerQuestion(owner: string): string {
@@ -97,6 +104,34 @@ export function ownerQuestion(owner: string): string {
 
 export const TOKEN_HELP =
   'Token: portal de desarrolladores de Discord → tu aplicación → Bot → Reset Token. Es el bot de TU servidor; no uses el de otro perfil.';
+
+/** Pregunta del nombre de un perfil (named-hermes-profiles 6.2): vacío = el propuesto. */
+export function profileNameQuestion(role: ProfileRole, proposed: string): string {
+  const what = role === 'control' ? 'el de control (aprueba)' : 'el advisor (consulta y borradores)';
+  return `Nombre del perfil de Hermes para ${what} (vacío = ${proposed}). Es local: el nombre visible del bot lo pone Discord.`;
+}
+
+/** Pide un nombre hasta que vale; `null` = cancelación. `other` es el nombre ya elegido para el otro papel. */
+async function askProfileName(prompts: AssistantPrompts, role: ProfileRole, proposed: string, other?: string): Promise<string | null> {
+  for (;;) {
+    const reply = await ask(prompts, profileNameQuestion(role, proposed));
+    if (reply === null) {
+      return null;
+    }
+    const name = reply === '' ? proposed : reply;
+    const problem = profileNameProblem(name, other);
+    if (problem === null) {
+      return name;
+    }
+    prompts.note(`"${name}" no vale: ${problem}.`);
+  }
+}
+
+/** Lo que el paso va a escribir en Hermes, antes de la primera escritura (named-hermes-profiles 6.2). */
+export function profilesNote(home: string, names: ProfileNames, projectId: string | null): string {
+  const project = projectId === null ? '' : ` · job ${pollJobName(names.control, projectId)} · script ${pollScriptName(projectId)}`;
+  return `Perfiles: control ${names.control} (${path.join(home, 'profiles', names.control)}) · advisor ${names.advisor} (${path.join(home, 'profiles', names.advisor)})${project}.`;
+}
 
 /** Una respuesta o `null` (cancelación). La validación decide si se repite. */
 async function ask(prompts: AssistantPrompts, message: string, masked = false): Promise<string | null> {
@@ -132,11 +167,15 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     throw error;
   }
   // CO-01: si el perfil ya existe, la topología y las claves heredadas se conocen antes de preguntar (solo lectura).
-  const profileDir = path.join(hermesHome(host), 'profiles', PROFILE);
+  // named-hermes-profiles: hasta que la persona elige el nombre, el perfil es el del manifiesto (o el de siempre).
+  const manifest = await loadManifestContext(ctx.root).then((context) => context.manifest, () => null);
+  const proposed = profiles(manifest);
+  let controlProfile = proposed.control;
+  const profileDir = path.join(hermesHome(host), 'profiles', controlProfile);
   let sharedOwner: string | null = null;
   let legacyKeys = false;
   if (await host.exists(profileDir)) {
-    const topology = await gatewayTopology({ path: hermesPath, version, run: (args) => host.exec(hermesPath, args, { cwd: host.cwd }) }, PROFILE);
+    const topology = await gatewayTopology({ path: hermesPath, version, run: (args) => host.exec(hermesPath, args, { cwd: host.cwd }) }, controlProfile);
     sharedOwner = topology.shared ? topology.owner : null;
     const envText = await fs.readFile(path.join(profileDir, '.env'), 'utf8').catch(() => '');
     legacyKeys = /^\s*(?:export\s+)?WEBHOOK_(?:ENABLED|PORT)\s*=/m.test(envText);
@@ -146,6 +185,19 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     ctx.io.out(SKIPPED);
     return { code: 0, report: NOT_REQUESTED };
   }
+  // named-hermes-profiles 6.2: primero los dos nombres, validados y repetidos si no valen; nada se escribe en Hermes
+  // hasta la última respuesta. El nombre es local: el nombre visible del bot lo pone Discord.
+  const control = await askProfileName(prompts, 'control', proposed.control);
+  if (control === null) {
+    ctx.io.out(CANCELLED);
+    return CANCELLED_RESULT;
+  }
+  const advisor = await askProfileName(prompts, 'advisor', proposed.advisor, control);
+  if (advisor === null) {
+    ctx.io.out(CANCELLED);
+    return CANCELLED_RESULT;
+  }
+  controlProfile = control;
   let unvalidated = false;
   let botId: string | null = null;
   const doFetch: DiscordFetch = ctx.discordFetch ?? defaultDiscordFetch;
@@ -157,7 +209,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     const reply = await ask(prompts, 'Token del bot de Discord (obligatorio; no se mostrará)', true);
     if (reply === null) {
       ctx.io.out(CANCELLED);
-      return { code: 0, report: NOT_REQUESTED };
+      return CANCELLED_RESULT;
     }
     if (reply === '') {
       prompts.note('El token es obligatorio para conectar el plano de control (Ctrl+C cancela sin escribir nada).');
@@ -178,7 +230,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
       const save = await prompts.confirm('No se pudo contactar con Discord para validar el token. ¿Guardarlo sin validar?');
       if (save === null) {
         ctx.io.out(CANCELLED);
-        return { code: 0, report: NOT_REQUESTED };
+        return CANCELLED_RESULT;
       }
       if (!save) {
         continue;
@@ -189,13 +241,42 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
       prompts.note(`Token aceptado por Discord: bot "${check.botName}".`);
     }
     // CO-02: la colisión se comprueba en memoria antes de preguntar por el canal.
-    const owner = await tokenOwner(hermesHome(host), reply);
+    const owner = await tokenOwner(hermesHome(host), reply, controlProfile);
     if (owner !== null) {
-      prompts.note(`Ese token es el bot del perfil "${owner}"; ${PROFILE} necesita su propio bot (no se escribió nada).`);
+      prompts.note(`Ese token es el bot del perfil "${owner}"; ${controlProfile} necesita su propio bot (no se escribió nada).`);
       continue;
     }
     token = reply;
     unvalidated = acceptedUnvalidated;
+    break;
+  }
+  // a') Token del advisor (named-hermes-profiles 8.2): enmascarado y validado; vacío = el advisor queda pendiente, sin
+  // perfil. El de control, el de otro perfil o uno rechazado se niegan y se vuelve a preguntar.
+  let advisorToken: string | null = null;
+  for (;;) {
+    const reply = await ask(prompts, advisorTokenQuestion(advisor), true);
+    if (reply === null) {
+      ctx.io.out(CANCELLED);
+      return CANCELLED_RESULT;
+    }
+    if (reply === '') {
+      break;
+    }
+    if (reply === token) {
+      prompts.note(`Ese token es el bot del perfil de control "${control}"; el advisor ${advisor} necesita su propio bot.`);
+      continue;
+    }
+    const check = await checkBotToken(doFetch, reply, diagnostic);
+    if (check.kind !== 'valid') {
+      prompts.note(`${tokenMessage(check)} (vacío = dejar el advisor pendiente)`);
+      continue;
+    }
+    const owner = await tokenOwner(hermesHome(host), reply, advisor);
+    if (owner !== null) {
+      prompts.note(`Ese token es el bot del perfil "${owner}"; el advisor ${advisor} necesita su propio bot.`);
+      continue;
+    }
+    advisorToken = reply;
     break;
   }
   // b) Canal: id numérico o nombre; el bot tiene que verlo.
@@ -205,7 +286,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     const reply = await ask(prompts, 'Canal de Discord de control: id numérico o nombre (#control)');
     if (reply === null) {
       ctx.io.out(CANCELLED);
-      return { code: 0, report: NOT_REQUESTED };
+      return CANCELLED_RESULT;
     }
     if (reply === '') {
       prompts.note('El canal es obligatorio.');
@@ -232,7 +313,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     const reply = await ask(prompts, 'Tu id de usuario de Discord como aprobador (numérico)');
     if (reply === null) {
       ctx.io.out(CANCELLED);
-      return { code: 0, report: NOT_REQUESTED };
+      return CANCELLED_RESULT;
     }
     if (APPROVER_ID.test(reply)) {
       approver = reply;
@@ -246,7 +327,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     const reply = await ask(prompts, `Horas hasta que caduca una decisión sin respuesta (vacío = ${DEFAULT_TTL_HOURS})`);
     if (reply === null) {
       ctx.io.out(CANCELLED);
-      return { code: 0, report: NOT_REQUESTED };
+      return CANCELLED_RESULT;
     }
     const hours = reply === '' ? DEFAULT_TTL_HOURS : Number(reply);
     if (Number.isFinite(hours) && hours > 0 && hours <= 720) {
@@ -260,7 +341,7 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     const reply = await ask(prompts, 'Al caducar: block (pasa a ai::blocked) o notify (solo aviso) (vacío = block)');
     if (reply === null) {
       ctx.io.out(CANCELLED);
-      return { code: 0, report: NOT_REQUESTED };
+      return CANCELLED_RESULT;
     }
     if (reply === '' || reply === 'block' || reply === 'notify') {
       expire = reply === 'notify' ? 'notify' : 'block';
@@ -268,18 +349,20 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     }
     prompts.note('Responde block o notify.');
   }
-  const answers: ConnectAnswers = { token, channelId, channelName, approver, ttlHours, expire };
+  // 6.2: los nombres, sus rutas, el job y el script se muestran antes de la primera escritura; no entran en el hash del plan.
+  prompts.note(profilesNote(hermesHome(host), { control, advisor }, manifest?.project.id ?? null));
+  const answers: ConnectAnswers = { token, channelId, channelName, approver, ttlHours, expire, profile: control };
   const outcome = await connectControlPlane(ctx.root, answers, {
     host,
     hermes: hermesPath,
     idea,
     adoptSoul: async (file) =>
       (await prompts.confirm(
-        `El perfil hermes-control ya tiene ${file} sin marcas de AI-Hub. ¿Adoptarlo? Se guardará una copia SOUL.md.pre-ai-hub antes de escribir el bloque gestionado.`,
+        `El perfil ${controlProfile} ya tiene ${file} sin marcas de AI-Hub. ¿Adoptarlo? Se guardará una copia SOUL.md.pre-ai-hub antes de escribir el bloque gestionado.`,
       )) === true,
     ...(ctx.onConnectStage ? { onStage: ctx.onConnectStage } : {}),
     reconfigure: async () =>
-      (await prompts.confirm('El perfil hermes-control ya tiene otro bot. ¿Sustituirlo por este? (no = dejarlo como está)')) === true,
+      (await prompts.confirm(`El perfil ${controlProfile} ya tiene otro bot. ¿Sustituirlo por este? (no = dejarlo como está)`)) === true,
     // design §D9: aceptar la pregunta que ya nombró al dueño es el consentimiento; si no se conocía, se pregunta ahora.
     confirmOwner: async (owner) => owner === sharedOwner || (await prompts.confirm(ownerQuestion(owner))) === true,
     notify: (line) => ctx.io.err(line),
@@ -287,7 +370,62 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
   for (const line of outcome.lines) {
     (outcome.code === 0 ? ctx.io.out : ctx.io.err)(line);
   }
-  return { code: outcome.code, report: connectReport(outcome, unvalidated) };
+  const advisorReport = await advisorAfterControl(ctx, outcome.code, advisor, advisorToken === null ? null : { profile: advisor, token: advisorToken, approver, channelId }, { host, hermes: hermesPath });
+  return { code: outcome.code, report: connectReport(outcome, unvalidated), advisor: advisorReport };
+}
+
+/** Pregunta del token del advisor: enmascarada; vacío lo deja pendiente. */
+export function advisorTokenQuestion(advisor: string): string {
+  return `Token del bot de Discord del advisor ${advisor}, distinto del de control (vacío = dejar el advisor pendiente; no se mostrará)`;
+}
+
+/**
+ * La integración `advisor` corre después del control y aislada (named-hermes-profiles 8.2): sin token, o si el control
+ * no terminó, queda pendiente sin perfil; un fallo propio es `fallida` y nunca cambia el informe de control.
+ */
+async function advisorAfterControl(
+  ctx: CliContext,
+  controlCode: number,
+  advisorProfile: string,
+  answers: AdvisorAnswers | null,
+  options: { host: ResolverHost; hermes?: string },
+): Promise<IntegrationReport> {
+  if (controlCode !== 0) {
+    if (answers === null) {
+      ctx.io.out(`pendiente: advisor (${ADVISOR_ACTION})`);
+      return advisorPending();
+    }
+    ctx.io.err(`advisor: pendiente; el plano de control no terminó. Después: ${ADVISOR_ACTION}`);
+    return advisorPending('control');
+  }
+  let report: IntegrationReport;
+  if (answers === null) {
+    // El nombre elegido se declara (si no es el de siempre) para que `advisor enroll` lo retome; nada en Hermes.
+    await writeManifestAdvisor(ctx.root, { profile: advisorProfile }, (line) => ctx.io.err(line));
+    ctx.io.out(`pendiente: advisor (${ADVISOR_ACTION})`);
+    report = advisorPending();
+  } else {
+    const outcome = await runAdvisorStep(ctx.root, answers, { ...options, notify: (line) => ctx.io.err(line) });
+    for (const line of outcome.lines) {
+      (outcome.report.state === 'completada' ? ctx.io.out : ctx.io.err)(line);
+    }
+    report = outcome.report;
+  }
+  // 6.3 (host-profiles › The installation is explainable): una línea con los dos perfiles, sus rutas, el job y el script
+  // de este proyecto, el estado del advisor y lo pendiente.
+  const manifest = await loadManifestContext(ctx.root).then((context) => context.manifest, () => null);
+  if (manifest !== null) {
+    ctx.io.out(installSummary(hermesHome(options.host), { control: profiles(manifest).control, advisor: advisorProfile }, projectHostNames(profiles(manifest).control, manifest.project.id, manifest.control?.pollJob), report));
+  }
+  return report;
+}
+
+/** Resumen de la instalación: `control … · advisor … · job … · script … · pendiente: …` (sin ningún valor secreto). */
+export function installSummary(home: string, names: ProfileNames, host: Pick<ProjectHostNames, 'job' | 'script'>, advisor: IntegrationReport): string {
+  const state =
+    advisor.state === 'completada' ? 'inerte hasta verificar el aislamiento' : advisor.state === 'fallida' ? `fallido en ${advisor.stage ?? 'advisor'}` : 'pendiente';
+  const pending = advisor.state === 'completada' ? 'ninguno' : `advisor (${ADVISOR_ACTION})`;
+  return `instalación: control ${names.control} (${path.join(home, 'profiles', names.control)}) · advisor ${names.advisor} (${path.join(home, 'profiles', names.advisor)}; ${state}) · job ${host.job} · script ${host.script} · pendiente: ${pending}`;
 }
 
 export async function readStdin(): Promise<string> {
@@ -306,7 +444,7 @@ export const TOKEN_FLAG_REFUSED =
   '--discord-token no se admite: el token del bot se lee solo de la entrada estándar con --discord-token-stdin';
 
 export const CONNECT_USAGE =
-  'Uso: ai-hub init --yes --connect-hermes --discord-channel <id|nombre> --approver <id-de-usuario> --discord-token-stdin [--ttl-hours N] [--expire block|notify] [--allow-unvalidated] [--reconfigure-hermes] [--webhook-owner <perfil>]';
+  'Uso: ai-hub init --yes --connect-hermes --discord-channel <id|nombre> --approver <id-de-usuario> --discord-token-stdin --advisor-pending [--control-profile <nombre>] [--advisor-profile <nombre>] [--ttl-hours N] [--expire block|notify] [--allow-unvalidated] [--reconfigure-hermes] [--webhook-owner <perfil>]';
 
 /** Nombre de perfil de Hermes aceptable como valor de `--webhook-owner`. */
 export const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -342,7 +480,50 @@ export function validateConnectFlags(flags: Record<string, string | boolean>): s
   if (owner !== undefined && (typeof owner !== 'string' || !OWNER_NAME.test(owner.trim()))) {
     return `--webhook-owner necesita el nombre del perfil dueño del listener\n${CONNECT_USAGE}`;
   }
+  // named-hermes-profiles 8.3 (dev-cli › Profile flags are validated before the apply).
+  const names = flagProfiles(flags);
+  if (typeof names === 'string') {
+    return `${names}\n${CONNECT_USAGE}`;
+  }
+  if (flags['advisor-pending'] !== true) {
+    return ADVISOR_DECISION;
+  }
   return null;
+}
+
+/** Sin `--advisor-pending`, `--connect-hermes` no decide por la persona qué pasa con el advisor. */
+export const ADVISOR_DECISION =
+  '--connect-hermes conecta solo el perfil de control (un token por la entrada estándar). Decide el advisor: añade --advisor-pending para dejarlo pendiente e instalarlo después con ai-hub advisor enroll, o ejecuta ai-hub init en una terminal para dar también su token. No se escribió nada.';
+
+/**
+ * Nombres de `--control-profile` y `--advisor-profile` (el que falte toma el del manifiesto o el de siempre), o el
+ * problema del primero que no vale.
+ */
+export function flagProfiles(flags: Record<string, string | boolean>, current: ProfileNames = profiles(null)): ProfileNames | string {
+  const read = (flag: string, fallback: string): string | null => {
+    const value = flags[flag];
+    if (value === undefined) {
+      return fallback;
+    }
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+  };
+  const control = read('control-profile', current.control);
+  const advisor = read('advisor-profile', current.advisor);
+  if (control === null) {
+    return '--control-profile necesita un nombre de perfil';
+  }
+  if (advisor === null) {
+    return '--advisor-profile necesita un nombre de perfil';
+  }
+  const controlProblem = profileNameProblem(control);
+  if (controlProblem !== null) {
+    return `--control-profile "${control}" no vale: ${controlProblem}`;
+  }
+  const advisorProblem = profileNameProblem(advisor, control);
+  if (advisorProblem !== null) {
+    return `--advisor-profile "${advisor}" no vale: ${advisorProblem}`;
+  }
+  return { control, advisor };
 }
 
 /**
@@ -368,6 +549,14 @@ export async function connectFromFlagsReport(
   const invalid = validateConnectFlags(flags);
   if (invalid !== null) {
     ctx.io.err(invalid);
+    return { code: 2, report: null };
+  }
+  // named-hermes-profiles 8.3: un flag ausente toma el nombre del manifiesto (o el de siempre).
+  const declared = await loadManifestContext(ctx.root).then((context) => context.manifest, () => null);
+  const names = flagProfiles(flags, profiles(declared));
+  if (typeof names === 'string') {
+    ctx.io.err(`${names}
+${CONNECT_USAGE}`);
     return { code: 2, report: null };
   }
   const text = (name: string): string => (flags[name] as string).trim();
@@ -418,7 +607,7 @@ export async function connectFromFlagsReport(
   try {
     const outcome = await connectControlPlane(
       ctx.root,
-      { token, channelId, channelName, approver, ttlHours, expire: expireRaw },
+      { token, channelId, channelName, approver, ttlHours, expire: expireRaw, profile: names.control },
       {
         host: contextHost(ctx),
         idea,
@@ -431,7 +620,9 @@ export async function connectFromFlagsReport(
     for (const line of outcome.lines) {
       (outcome.code === 0 ? ctx.io.out : ctx.io.err)(line);
     }
-    return { code: outcome.code, report: connectReport(outcome, unvalidated) };
+    // named-hermes-profiles 8.3: sin terminal el advisor queda pendiente (--advisor-pending es obligatorio).
+    const advisorReport = await advisorAfterControl(ctx, outcome.code, names.advisor, null, { host: contextHost(ctx) });
+    return { code: outcome.code, report: connectReport(outcome, unvalidated), advisor: advisorReport };
   } catch (error) {
     if (error instanceof HermesNotFoundError) {
       ctx.io.err(error.message);

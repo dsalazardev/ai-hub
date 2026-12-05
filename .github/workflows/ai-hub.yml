@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+      # Evidencia de plataforma del change en curso (harden-harness-orchestration 3.23, 5.10).
+      - codex/harden-harness-orchestration
+  workflow_dispatch:
   pull_request:
 
 jobs:
@@ -51,3 +54,71 @@ jobs:
           node "$GITHUB_WORKSPACE/core/dist/bin/ai-hub.js" doctor
           node "$GITHUB_WORKSPACE/core/dist/bin/ai-hub.js" drift
           node "$GITHUB_WORKSPACE/core/dist/bin/ai-hub.js" sync --check-lock
+
+  # harden-harness-orchestration 3.23 y 5.10: la captura con detección posterior (R-105, 1.16), el modo 700 del
+  # almacenamiento privado y la cancelación del árbol de procesos se verifican en cada sistema. Una ejecución en
+  # Windows no demuestra permisos POSIX: las pruebas POSIX solo corren (y solo cuentan) en Linux.
+  platform-evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: core/package-lock.json
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install
+        run: npm ci --prefix core
+
+      # Pseudoterminal real para el nivel 3 de idea-input; no se declara como dependencia (--no-save).
+      - name: node-pty for the pseudoterminal tests
+        run: npm install --no-save --no-fund --no-audit node-pty --prefix core
+
+      # Los niveles 2 y 3 de pseudoterminal ejecutan el CLI compilado: sin `dist` se omiten.
+      - name: Build
+        run: npm --prefix core run build
+
+      # Sin secretos ni tracker: solo directorios temporales y procesos `node` propios.
+      - name: Writes, capture, process tree and platform skips
+        working-directory: core
+        run: >-
+          npx vitest run tests/writes.test.ts tests/writer-gate.test.ts tests/runner.test.ts
+          tests/runner-integration.test.ts tests/sync.test.ts tests/idea-input-e2e.test.ts tests/cli.test.ts
+          tests/idea-input-pty.test.ts --maxWorkers=1
+          --reporter=default --reporter=junit --outputFile.junit=platform-evidence.xml
+
+      # Una omisión nunca cuenta como aprobada: en Linux las pruebas POSIX deben haber corrido.
+      - name: POSIX tests ran on Linux
+        if: runner.os == 'Linux'
+        working-directory: core
+        run: >-
+          node scripts/ci/required-ran.mjs platform-evidence.xml
+          "POSIX exige modo 700" "POSIX: dangling symlink" "read-only target (2.3, DEV-03, POSIX)"
+          "al vencer el timeout no queda ningún proceso del árbol"
+          "pegado de 2000 líneas: seed.md idéntico, confirm sin respuesta y cero bytes sobrantes en la TTY"
+          "pegado de 2000 líneas con bracketed paste"
+
+      - name: Pseudoterminal tests ran on Windows
+        if: runner.os == 'Windows'
+        working-directory: core
+        run: >-
+          node scripts/ci/required-ran.mjs platform-evidence.xml
+          "con node-pty, un hijo en pseudoterminal recibe bytes crudos y termina"
+          "pegado de 2000 líneas con bracketed paste"
+          "al vencer el timeout no queda ningún proceso del árbol"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-evidence-${{ matrix.os }}
+          path: core/platform-evidence.xml

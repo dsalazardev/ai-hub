@@ -12,6 +12,9 @@ el proyecto ya usa, sin acoplarse a un lenguaje ni a un dominio concreto.
 - `bash` para los scripts `sh` de Spec Kit (por defecto en todas las plataformas). En Windows,
   Git for Windows (Git Bash) en el PATH; el lanzador `bash` de WSL sin distribución no sirve.
   Alternativa: `speckit.script: ps` en `manifest.yaml` (requiere PowerShell).
+- Opcional, para el plano de control (0.19.0): Hermes ≥ 0.23 en el host y dos bots de Discord, uno por perfil
+  (control y advisor, con el nombre que elijas). Sin el segundo token el advisor queda pendiente y se retoma con
+  `ai-hub advisor enroll`; sin Hermes el arnés funciona igual.
 
 ## Uso rápido
 
@@ -98,6 +101,9 @@ npx @dsalazardev/ai-hub-cli install --targets claude
 | `hooks` | `hooks install --pre-commit|--post-merge`: hooks de git que fallan abiertos |
 | `gate` | Artefactos por feature, WIP, `--seal <hash>` fail-closed y comandos del manifiesto; `--quick` |
 | `runs` | Telemetría cerrada en `.ai-hub/runs/`: `start`, `event` (`--from-status`), `note`, `end`, `list` |
+| `locks` | Muestra (`show`) o libera explícitamente (`release --yes`) un lock X1; un dueño vivo de este host nunca se libera, y uno de otro host o ilegible solo así |
+| `orchestrate` | `discover` informa presencia, versión y operabilidad de Claude Code, Codex y OpenCode sin leer credenciales; `run --grant <id> --task-file <archivo>` ejecuta una concesión aprobada con el primer harness elegible de `manifest.runner.order` (lock del worktree, contexto canónico, fallback solo antes del arranque, cierre vinculado al run). Elegibles hoy: Claude Code 2.1.330 y Codex 0.172.0 (medidos); OpenCode no verificable |
+| `captures` | Lista (`list <archivo>`) o libera (`release <captura> --yes`) las capturas de escrituras externas detectadas; con tres sin liberar el motor no reemplaza ese archivo (`capture_quota_full`) |
 | `control` | `control tick --dry-run [--json] [--issue] [--labels-from] [--online]`: propone, no aplica |
 | `review` | `review consolidate <informes…>`: consolida el panel de refutación por stdout |
 | `seal` | `seal review --verdict <APPROVE|APPROVE_WITH_NITS|CHANGES_REQUESTED> [--base <ref>]`: liga el veredicto al diff real; la guardia `ship` lo exige |
@@ -110,7 +116,7 @@ escribe un aviso en stderr (la etapa, lo que está listo, lo que falta y cómo s
 por integración ofrecida o pedida:
 
 ```text
-ai-hub-integration: name=<tracker|control> state=<no-solicitada|completada|pendiente|fallida|no-verificable> stage=<etapa|-> action=<comando|->
+ai-hub-integration: name=<tracker|control|advisor> state=<no-solicitada|completada|pendiente|fallida|no-verificable> stage=<etapa|-> action=<comando|->
 ```
 
 Un script la lee con `^ai-hub-integration: name=(\S+) state=(\S+) stage=(\S+) action=(.*)$`; `action` ocupa el resto
@@ -121,11 +127,11 @@ sigue saliendo con un código distinto de 0, sin líneas de estado.
 La acción depende de lo que quedó guardado:
 
 - **Sin guardar.** Si el token del perfil o `manifest.control` faltan, la acción es retomar la conexión con
-  `ai-hub init --yes --connect-hermes --discord-channel <id> --approver <id> --discord-token-stdin` (o `ai-hub init`
+  `ai-hub init --yes --connect-hermes --advisor-pending --discord-channel <id> --approver <id> --discord-token-stdin` (o `ai-hub init`
   en una terminal), aportando de nuevo el token, el canal y el aprobador.
 - **Guardada.** `ai-hub control enroll --yes`.
 
-`ai-hub help` lista los 28 comandos. `verify` es alias de `gate`.
+`ai-hub help` lista los 32 comandos. `verify` es alias de `gate`.
 
 ### Idea del proyecto
 
@@ -196,6 +202,22 @@ specs/              features de Spec Kit: spec.md, plan.md, tasks.md (versionado
 
 Una instalación no crea `.planning/`: es estado del checkout de desarrollo del motor.
 
+## Actualización
+
+`ai-hub upgrade` actualiza el paquete y vuelve a sincronizar. Si un archivo ajeno que el motor necesita ya existe, no
+lo edita: deja una propuesta D-65 en `.ai-hub/runs/control/state/proposals/` y `doctor` informa la capacidad como
+pendiente.
+
+**De 0.17.0 a 0.18.0:** la actualización deja `ai-hub doctor` en 1, con `hooks` y `pending`, hasta que aplicas la
+propuesta D-65 de `.claude/settings.json`. Para salir:
+
+1. mezcla sus entradas en `"hooks"` de `.claude/settings.json`, conservando las tuyas;
+2. ejecuta `ai-hub sync`, que cierra la propuesta;
+3. ejecuta `ai-hub doctor`, que vuelve a 0.
+
+**A 0.19.0:** si usas `init --connect-hermes`, añade `--advisor-pending`. El par de poll heredado se retira con
+`ai-hub control unenroll --legacy`.
+
 ## Plano de control (hermes-control)
 
 Opcional: sin `manifest.control` nada cambia. El arnés **verifica y redacta** cada decisión; una persona
@@ -214,6 +236,14 @@ control:
 `.ai-hub/.env` (nunca versionado) lleva `GITLAB_URL`, `GITLAB_TOKEN` y `GITLAB_PROJECT_PATH`. Cada issue
 de feature lleva en su descripción `ai-hub:feature=<NNN-slug>`.
 
+Con `tracker: { kind: github, urlEnv: GITHUB_API_URL, tokenEnv: GITHUB_TOKEN }` el tablero es GitHub: el `.env`
+lleva esas dos claves y `GITHUB_REPOSITORY` (`propietario/repo`). `tick`, `decide`, `apply`, `expire`, `deliver`
+y `doctor --online` usan el adaptador de GitHub (mismos contract tests que GitLab, verificados con un doble HTTP,
+no contra GitHub real); la petición de cambio se nombra `PR #n`. Los PR de una issue salen de los eventos
+`cross-referenced` de su línea de tiempo y el «pipeline verde» de los check runs de la cabeza del PR. La ingesta de
+webhooks (`control ingest`) es de eventos de GitLab por contrato: con GitHub el evento se ignora con
+`ingest_unsupported_tracker` y el tablero se lee con el poll.
+
 - `ai-hub control tick --dry-run --online` lista el tablero (solo GET), liga issues y features por el
   marcador e informa las issues sin él.
 - `ai-hub control decide --online [--format discord|json]` publica las decisiones nuevas en
@@ -222,8 +252,16 @@ de feature lleva en su descripción `ai-hub:feature=<NNN-slug>`.
   `detalle <iid>` y caducidad. Repetir sin cambios no imprime nada. Una spec completa se publica para
   aprobación con su sello como hash (§5).
 - Sondeo sin agente: `engine/templates/hermes/control-poll.sh`, que `ai-hub control enroll` instala en el
-  perfil de Hermes y programa con `hermes -p hermes-control cron create "every 15m" --no-agent --script
-  control-poll.sh --deliver discord`. Su salida es un mensaje de Discord o nada.
+  perfil de control como `scripts/control-poll-<proyecto>.sh` y programa con `hermes -p <perfil de control> cron
+  create "every 15m" --no-agent --script control-poll-<proyecto>.sh --deliver discord` en el job
+  `<perfil de control>-poll-<proyecto>` (o `manifest.control.pollJob`; más de 63 caracteres se acortan con 8 hex
+  del sha256 del id del proyecto). Su salida es un mensaje de Discord o nada.
+- **Perfiles con nombre.** El perfil de control se llama `hermes-control` y el advisor `hermes-advisor` salvo que
+  `manifest.control.profile` o `manifest.advisor.profile` digan otro (los elige quien instala en el paso de
+  Hermes de `init`). El nombre del perfil es local de Hermes: el nombre visible del bot lo pone Discord, en la
+  aplicación del bot. Varios proyectos del host pueden compartir un perfil y su bot: cada uno añade solo su script,
+  su job, su ruta de GitLab y su skill (`skills/ai-hub-control-<proyecto>`, ligada a su canal), y el `.env` del
+  perfil une sus canales y aprobadores.
 
 ### Webhook de GitLab → Discord
 
@@ -234,15 +272,18 @@ contenido y, si una persona movió la etiqueta a mano, anula lo pendiente de esa
 - Habilitación: el bloque `platforms.webhook` (`enabled: true`, `extra.port`) del `config.yaml` del perfil dueño
   del listener. Es el único archivo que leen a la vez el CLI de rutas y el gateway: `WEBHOOK_ENABLED` en el `.env`
   arranca el listener pero deja `webhook list`/`subscribe` fuera de servicio, así que `enroll` no lo escribe.
-- Dueño del listener: con gateway propio, el perfil `hermes-control`. Bajo el multiplexor (`gateway status` dice
+- Dueño del listener: con gateway propio, el perfil de control. Bajo el multiplexor (`gateway status` dice
   `via the default-profile multiplexer`) es el perfil `default`: el bloque va en su `config.yaml`, la ruta se crea
-  en su store con `--route-profile hermes-control` y la URL es `/p/hermes-control/webhooks/ai-hub-gitlab`.
-- Ruta en Hermes: `webhook subscribe ai-hub-gitlab --events "Issue Hook,Merge Request Hook" --script
-  gitlab-route.sh --prompt "{script_output}" --deliver discord --deliver-only` (plantilla
-  `engine/templates/hermes/gitlab-route.sh`), contra el dueño del listener. Un stdout vacío descarta el evento.
+  en su store con `--route-profile <perfil de control>` y la URL es
+  `/p/<perfil de control>/webhooks/ai-hub-gitlab-<proyecto>` (con el nombre por defecto,
+  `/p/hermes-control/webhooks/ai-hub-gitlab-<proyecto>`).
+- Ruta en Hermes, una por proyecto: `webhook subscribe ai-hub-gitlab-<proyecto> --events "Issue Hook,Merge Request
+  Hook" --script gitlab-route-<proyecto>.sh --prompt "{script_output}" --deliver discord --deliver-only`
+  (plantilla `engine/templates/hermes/gitlab-route.sh`), contra el dueño del listener. Un stdout vacío descarta el
+  evento. Una instalación de 0.17–0.18 conserva la ruta única `ai-hub-gitlab` hasta `control unenroll --legacy`.
 - En GitLab (Settings > Webhooks del proyecto): la URL que imprime `enroll`
-  (`https://<host-de-hermes>:8644/webhooks/ai-hub-gitlab` o, bajo el multiplexor,
-  `https://<host-de-hermes>:8644/p/hermes-control/webhooks/ai-hub-gitlab`), eventos **Issues events** (work
+  (`https://<host-de-hermes>:8644/webhooks/ai-hub-gitlab-<proyecto>` o, bajo el multiplexor,
+  `https://<host-de-hermes>:8644/p/<perfil de control>/webhooks/ai-hub-gitlab-<proyecto>`), eventos **Issues events** (work
   items) y **Merge request events**, y el secreto en **Secret token**: GitLab lo envía en `X-Gitlab-Token` y
   Hermes lo compara.
 - El secreto lo genera Hermes al suscribir la ruta y lo guarda en `webhook_subscriptions.json` (permisos
@@ -258,11 +299,21 @@ contenido y, si una persona movió la etiqueta a mano, anula lo pendiente de esa
 
 ### Aprobaciones por Discord
 
-Gramática estricta (cualquier otro texto se ignora):
+### Tres aprobaciones separadas
+
+| Aprobación | Qué autoriza | Cómo | Qué no implica |
+|---|---|---|---|
+| Spec | pasar la feature a `ai::in-dev` con el sello de §5 | `aprobar <iid> <sello>` | ninguna ejecución: no crea concesión |
+| Ejecución | que el runner ejecute una petición concreta (contenido, proyecto, worktree, efectos, base, sello, límites y caducidad, ligados por su hash) | `aprobar <iid> <hash de la petición>`; `rechazar` la deja no consumible | ningún cambio de etiqueta; se consume una sola vez |
+| Entrega | integrar la petición de cambio en draft que abre el componente de entrega | la revisión y el merge los hace una persona en el tracker (el autor elegible o, si no, el owner) | el arnés nunca aprueba ni fusiona; un rol implementer no abre la petición |
+
+Gramática estricta (cualquier otro texto se ignora; un hash de longitud o caracteres inválidos se diagnostica como `hash_length` o `hash_charset`; con varias decisiones abiertas, una respuesta que no elige una sola no escribe nada y las nombra):
 
 | Respuesta | Efecto |
 |---|---|
-| `aprobar <iid> <hash>` | ≥ 8 hex del hash de la decisión (en una spec, su sello); aplica la transición |
+| `aprobar <iid> <hash>` | 8 a 64 hex del hash de la decisión (en una spec, su sello); aplica la transición |
+| `aprobar <iid> confirmar <ref>` | la referencia de 10 caracteres de esa decisión (ligada a proyecto, decisión y caducidad); aplica esa y solo esa |
+| `aprobar <iid>` | solo informa a un aprobador del hash, la referencia y los comandos exactos; no escribe nada |
 | `rechazar <iid> <motivo>` | cierra la decisión; la etiqueta no cambia |
 | `detalle <iid>` | devuelve la evidencia completa |
 
@@ -308,9 +359,12 @@ npx ai-hub control enroll --yes --webhook-owner default   # consiente escribir e
 npx ai-hub control enroll --check      # solo lectura: perfil, credenciales por presencia, webhook escuchando
 ```
 
-- Perfil propio: `hermes profile create hermes-control --no-skills`, con su propio bot de Discord. `enroll`
-  se niega si el perfil comparte `DISCORD_BOT_TOKEN` con otro perfil (dos perfiles con un mismo bot colisionan).
-- Imprime la ruta del `.env` del perfil (`<hogar de Hermes>/profiles/hermes-control/.env`), nunca su contenido.
+- Perfil propio: `hermes profile create <perfil de control> --no-skills` (`hermes-control` por defecto), con su
+  propio bot de Discord. `enroll` se niega si el perfil comparte `DISCORD_BOT_TOKEN` con otro perfil (dos perfiles
+  con un mismo bot colisionan); otro proyecto que usa el mismo perfil comparte su bot, no lo duplica.
+- Imprime la ruta del `.env` del perfil (`<hogar de Hermes>/profiles/<perfil de control>/.env`), nunca su contenido.
+- `--check` comprueba que el canal y los aprobadores de este proyecto **están** en `DISCORD_ALLOWED_CHANNELS` y
+  `DISCORD_ALLOWED_USERS` (otros proyectos del perfil pueden añadir los suyos).
 - Nunca pasa `--secret` ni imprime la salida de `webhook subscribe`: el secreto lo genera Hermes.
 - **Orden:** perfil, identidad, skill, scripts y cron primero; después el webhook. Si el webhook falla, el plano
   de control ya funciona por el tick.
@@ -367,7 +421,7 @@ npx ai-hub control enroll --check      # solo lectura: perfil, credenciales por 
 | Síntoma | Acción |
 |---|---|
 | Puerto ocupado por otro proceso (`/health` responde con otro documento) | Libera el puerto o cambia `platforms.webhook.extra.port` en el `config.yaml` del dueño y repite `enroll --yes`. |
-| Declarado pero no escucha | `hermes gateway restart` (o `hermes -p hermes-control gateway restart` con gateway propio) y revisa el log del gateway. |
+| Declarado pero no escucha | `hermes gateway restart` (o `hermes -p <perfil de control> gateway restart` con gateway propio) y revisa el log del gateway. |
 | Gateway parado | `hermes gateway restart`; `enroll --yes` lo intenta una vez avisando antes. |
 | Sin gateway instalado | `hermes gateway install`; el webhook queda «no verificable» hasta entonces. |
 | Webhook `pendiente` por el dueño compartido | `ai-hub control enroll --yes --webhook-owner default`, sabiendo que activa la plataforma y reinicia el gateway de todos los perfiles. |
@@ -375,10 +429,29 @@ npx ai-hub control enroll --check      # solo lectura: perfil, credenciales por 
 
 Cada acción termina en `ai-hub control enroll --check` = 0.
 
+### Retiro de lo que AI-Hub escribe en el host
+
+Todo lo que la instalación deja en Hermes, fuera del repositorio, tiene un comando que lo retira. `ai-hub control unenroll` (por defecto `--dry-run`; aplica con `--yes`) solo toca lo que pertenece a esta raíz: un script cuyo `REPO=` es otra raíz se nombra y no se modifica.
+
+| Artefacto en el host | Lo escribe | Se retira con |
+|---|---|---|
+| Script y job del poll de este proyecto (`control-poll-<proyecto>.sh`, `<perfil>-poll-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
+| Par heredado `control-poll.sh` / `ai-hub-control-poll`, ruta `ai-hub-gitlab` y skill `ai-hub-control` (0.17–0.18) | versiones anteriores | `ai-hub control unenroll --yes --legacy` (solo si su `REPO=` o `cd` es esta raíz) |
+| Ruta de GitLab de este proyecto (`ai-hub-gitlab-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
+| Skill de este proyecto (`skills/ai-hub-control-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
+| Marca de aviso único del poll (`scripts/.<script>.orphan-notified`) | el propio script | `ai-hub control unenroll --yes`, o sola al volver el proyecto |
+| Perfil de control (identidad, skill, `.env`) | `init`, `control enroll` | `ai-hub control unenroll --yes --delete-profile control`, con confirmación |
+| Perfil del advisor (identidad, skill, `.env`) | `init`, `advisor enroll` | `ai-hub control unenroll --yes --delete-profile advisor`, con confirmación |
+| Bloque webhook del `config.yaml` del dueño del listener | la persona, al aplicar la propuesta D-65 | la persona (configuración ajena: AI-Hub nunca la edita) |
+
+**Job huérfano de un proyecto que ya no existe.** Si el proyecto se borró o se movió, ningún comando de AI-Hub corre en su raíz, así que su job sigue en Hermes. Límpialo a mano: `hermes -p <perfil> cron pause <job>` (verificado desde Hermes 0.23.4) y, tras comprobarlo, `hermes -p <perfil> cron remove <job>` (el borrado no está verificado en Hermes). `ai-hub doctor` desde cualquier otro proyecto del host lo informa como huérfano. `ai-hub purge` borra solo el repositorio: retira antes el proyecto del host con `control unenroll`.
+
 ### Provisión de Discord
 
 El paquete **no** crea aplicaciones, bots ni canales: los provisiona la persona. El único token que escribe es el
-que la persona teclea en el paso de conexión de `init` (abajo), y solo en el `.env` del perfil `hermes-control`.
+que la persona teclea en el paso de conexión de `init` (abajo), y solo en el `.env` del perfil de control
+(`hermes-control` salvo que `manifest.control.profile` diga otro). El nombre del perfil es local; el nombre
+visible del bot es el de la aplicación en Discord.
 
 1. **Aplicación:** en el portal de desarrolladores de Discord (`discord.com/developers/applications`), *New
    Application* (por ejemplo, "ai-hub control").
@@ -393,9 +466,9 @@ que la persona teclea en el paso de conexión de `init` (abajo), y solo en el `.
 
 | Variable | Dónde va | Quién la escribe |
 |---|---|---|
-| `DISCORD_BOT_TOKEN` | `.env` del perfil `hermes-control` | la persona (paso 3) |
-| `DISCORD_ALLOWED_USERS` | `.env` del perfil `hermes-control` | la persona (paso 5) |
-| `DISCORD_ALLOWED_CHANNELS` | `.env` del perfil `hermes-control` | la persona (pasos 4 y 5) |
+| `DISCORD_BOT_TOKEN` | `.env` del perfil de control | la persona (paso 3) |
+| `DISCORD_ALLOWED_USERS` | `.env` del perfil de control | la persona (paso 5) |
+| `DISCORD_ALLOWED_CHANNELS` | `.env` del perfil de control | la persona (pasos 4 y 5) |
 | `manifest.control.approvers` | `manifest.yaml` del proyecto (versionado; no es secreto) | la persona |
 | `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_PROJECT_PATH` | `.ai-hub/.env` (ignorado) | la persona |
 
@@ -427,13 +500,18 @@ autorizada que registrara esa combinación de operación, estado y código.
 ### Conectar desde `init`
 
 Si `init` (asistente interactivo) detecta Hermes ≥ 0.23, su última pregunta ofrece conectar el plano de control.
-Vacío = saltar, sin escribir nada. Si aceptas, todo es obligatorio y en este orden: el **token de TU bot** (entrada
+Vacío = saltar, sin escribir nada. Si aceptas, primero los **nombres** del perfil de control y del advisor
+(minúsculas, dígitos y guiones, distintos entre sí y nunca `default`; Enter = `hermes-control` y
+`hermes-advisor`); se muestran con sus rutas, el job y el script antes de escribir nada en Hermes y no entran en
+el hash del plan. El nombre es local de Hermes: el que ve la gente en Discord lo pone la aplicación del bot. Después,
+todo es obligatorio y en este orden: el **token de TU bot** (entrada
 enmascarada; Discord lo valida antes de guardarlo y un token rechazado nunca se guarda), el **canal** de control
 (id o nombre; el bot tiene que verlo), **tu id de usuario** como aprobador y el TTL y la expiración (24 h y
 `block` por defecto). Cancelar en cualquier momento no deja nada escrito.
 
-Después, sin pasos manuales: crea el perfil `hermes-control` (`hermes profile create … --no-skills`, nunca un
-clon), escribe el token y las listas de canal y aprobador en el `.env` del perfil, escribe `manifest.control`,
+Después, sin pasos manuales: crea el perfil de control si no existe (`hermes profile create … --no-skills`, nunca un
+clon), escribe el token y las listas de canal y aprobador en el `.env` del perfil (con el mismo bot de otro
+proyecto, las une), escribe `manifest.control` (con `profile` si el nombre no es el de por defecto),
 ejecuta `control enroll --yes`, reinicia el gateway de Hermes si está instalado y termina con un resumen de 5
 líneas. Un token que ya usa otro perfil se rechaza (el gateway no puede servir dos perfiles con el mismo bot); un
 perfil con otro bot no se sobrescribe sin tu confirmación. Si diste una idea en el asistente y no existe
@@ -442,9 +520,13 @@ perfil con otro bot no se sobrescribe sin tu confirmación. Si diste una idea en
 Sin terminal, `--yes` no pregunta. Para conectar sin preguntas, el token entra **solo por stdin**:
 
 ```bash
-npx ai-hub init --yes --connect-hermes --discord-channel <id> --approver <id-de-usuario> --discord-token-stdin < token.txt
+npx ai-hub init --yes --connect-hermes --advisor-pending --discord-channel <id> --approver <id-de-usuario> --discord-token-stdin < token.txt
 ```
 
+`--advisor-pending` es obligatorio: sin terminal solo entra un token (el del control) y el advisor queda pendiente
+hasta `ai-hub advisor enroll`; sin el flag, `init` sale 2 sin escribir nada y nombra la alternativa (ejecutar
+`ai-hub init` en una terminal para dar los dos tokens). `--control-profile <nombre>` y `--advisor-profile <nombre>`
+eligen los perfiles (por defecto `hermes-control` y `hermes-advisor`) y se validan antes de aplicar.
 `--discord-token <valor>` se rechaza (exit 2). Sin red para validar el token hace falta `--allow-unvalidated`;
 para sustituir otro bot del perfil, `--reconfigure-hermes`.
 

@@ -26,27 +26,25 @@ async function currentSection(): Promise<{ version: string; date: string; body: 
   return { version: pkg.version, date: heading[1], body: changelog.slice(start, next < 0 ? undefined : next) };
 }
 
-describe('release 0.17.0 (verificacion real)', () => {
-  it('bumps the package and names the listener, the atomic writer and the recovery contract', async () => {
+describe('release 0.19.0 (named-hermes-profiles)', () => {
+  it('bumps the package and names the profiles, the advisor, the per-project pair, unenroll, the floor and the measured tarball', async () => {
     const section = await currentSection();
-    expect(section.version).toBe('0.17.0');
-    expect(section.date).toBe('2026-11-13');
+    expect(section.version).toBe('0.19.0');
+    expect(section.date).toBe('2026-12-04');
     for (const term of [
-      'resolveListener',
-      'control enroll --check --wait',
-      'init --declare-tracker',
-      'core/src/manifest/write.ts',
-      'sealLock',
-      'AI_HUB_WEBHOOK_WAIT_SECONDS',
-      'tratar `pendiente`',
-      'segunda ejecución',
-      '1075 B → 604 B',
-      'manifest.tracker',
+      'manifest.control.profile',
+      'inscrito e inerte',
+      'ai-hub advisor enroll',
+      'ai-hub control unenroll',
+      '`--advisor-pending`',
+      'control-poll-<proyecto>.sh',
+      'Versión mínima compatible (VMC): sigue en 0.18.0',
+      'unenroll --legacy',
     ]) {
       expect(section.body).toContain(term);
     }
-    expect(section.body).toContain('2004 entradas');
-    expect(section.body).toContain('b3fc47a09dbdfba9500c8ef0b0a7c783ebb28aa4');
+    expect(section.body).toContain('2104 entradas');
+    expect(section.body).toContain('e7600d02cddc2f758973c011fa16f593db2112d5');
   });
 
   // El ritual iguala versión y fixture: la comprobación de cifras es estricta, sin omisión.

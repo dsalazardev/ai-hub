@@ -5,13 +5,14 @@ import { loadManifestContext, writeInventory } from '../manifest/manifest.js';
 import { updateManifestBlock } from '../manifest/write.js';
 import { checkLockIntegrity, sealOrSync } from '../sync/sync.js';
 import { readLock } from '../sync/lock.js';
-import { PROFILE, ROUTE, runEnroll, type EnrollOutcome } from './enroll.js';
+import { runEnroll, type EnrollOutcome } from './enroll.js';
+import { DEFAULT_CONTROL_PROFILE, profiles, projectHostNames } from './profiles.js';
 import { sharedRestartWarning } from './enroll-webhook.js';
 import { resolveListener, type ListenerView } from './listener.js';
 import { probeWebhook } from './webhook-config.js';
 import { hermesHome, resolveHermes, type HermesCli, type ResolverHost } from './hermes.js';
 import { redactedCause } from './redact.js';
-import { writeProfileEnv } from './profile-env.js';
+import { controlDiscordValues, writeProfileEnv } from './profile-env.js';
 import { ensureSoulIdentity, setAsideSoulAction, soulNeedsSetAside } from './identity.js';
 import { ENROLL_ACTION, RETAKE_ACTION } from '../cli/integrations.js';
 import type { RunResult } from '../speckit/runner.js';
@@ -19,7 +20,7 @@ import { DEFAULT_POLL_MINUTES } from './ledger.js';
 
 /**
  * Onboarding del plano de control (control-onboarding): conecta un bot de Discord PROPIO al perfil independiente
- * `hermes-control`. El token lo teclea la persona; el arnés solo lo compara en memoria y lo escribe en el `.env`
+ * de control (`profiles(manifest).control`). El token lo teclea la persona; el arnés solo lo compara en memoria y lo escribe en el `.env`
  * del perfil. Nunca se imprime, nunca se pasa como argumento de un proceso y nunca va a `.ai-hub/.env` ni a git.
  */
 export const DISCORD_API = 'https://discord.com/api/v10';
@@ -368,6 +369,8 @@ export function channelMessage(check: ChannelCheck): string | null {
 }
 
 export interface ConnectAnswers {
+  /** named-hermes-profiles: perfil de control elegido; ausente = el del manifiesto o `hermes-control`. */
+  profile?: string;
   token: string;
   channelId: string;
   channelName: string | null;
@@ -435,10 +438,10 @@ async function envValues(file: string): Promise<Record<string, string>> {
 }
 
 /** ¿Qué perfil (o el `.env` por defecto) usa ya este token? Comparación en memoria; solo sale el nombre. */
-export async function tokenOwner(home: string, token: string): Promise<string | null> {
+export async function tokenOwner(home: string, token: string, own: string): Promise<string | null> {
   const candidates: Array<[string, string]> = [['default', path.join(home, '.env')]];
   for (const entry of await fs.readdir(path.join(home, 'profiles'), { withFileTypes: true }).catch(() => [])) {
-    if (entry.isDirectory() && entry.name !== PROFILE) {
+    if (entry.isDirectory() && entry.name !== own) {
       candidates.push([entry.name, path.join(home, 'profiles', entry.name, '.env')]);
     }
   }
@@ -474,8 +477,12 @@ async function writeManifestControl(root: string, answers: ConnectAnswers, notif
   // manifiesto anterior byte a byte.
   const updated = await updateManifestBlock(root, 'control', (value: unknown) => {
     const previous = record(value);
+    // named-hermes-profiles: el nombre se declara solo si no es el de siempre (o ya estaba): un manifiesto sin el
+    // campo queda byte a byte igual.
+    const profile = answers.profile ?? (typeof previous.profile === 'string' ? previous.profile : undefined);
     return {
       ...previous,
+      ...(profile !== undefined && (profile !== DEFAULT_CONTROL_PROFILE || previous.profile !== undefined) ? { profile } : {}),
       approvers: [answers.approver],
       channelId: answers.channelId,
       ttlHours: answers.ttlHours,
@@ -544,11 +551,11 @@ async function run(cli: HermesCli, args: string[]): Promise<{ ok: boolean; statu
  * `manifest.control` (escrito después de ese `.env`). Decide la acción: antes, retomar la conexión; después, enroll.
  */
 export async function connectionSaved(root: string, host: ResolverHost): Promise<boolean> {
-  const envFile = path.join(hermesHome(host), 'profiles', PROFILE, '.env');
+  const manifest = await loadManifestContext(root).then((context) => context.manifest, () => null);
+  const envFile = path.join(hermesHome(host), 'profiles', profiles(manifest).control, '.env');
   if (!(await envValues(envFile)).DISCORD_BOT_TOKEN) {
     return false;
   }
-  const manifest = await loadManifestContext(root).then((context) => context.manifest, () => null);
   return Boolean(manifest?.control);
 }
 
@@ -559,25 +566,26 @@ export async function connectionSaved(root: string, host: ResolverHost): Promise
 export async function connectControlPlane(root: string, answers: ConnectAnswers, options: ConnectOptions): Promise<ConnectOutcome> {
   const cli = await resolveHermes(options.host, options.hermes);
   const home = hermesHome(options.host);
-  const profileDir = path.join(home, 'profiles', PROFILE);
+  const controlProfile = answers.profile ?? profiles(await loadManifestContext(root).then((context) => context.manifest, () => null)).control;
+  const profileDir = path.join(home, 'profiles', controlProfile);
   const envFile = path.join(profileDir, '.env');
-  const owner = await tokenOwner(home, answers.token);
+  const owner = await tokenOwner(home, answers.token, controlProfile);
   const notSaved = { saved: false, action: RETAKE_ACTION };
   if (owner !== null) {
-    return { code: 1, lines: [`control: ese token es el bot del perfil "${owner}"; ${PROFILE} necesita su propio bot (no se escribió nada)`], stage: 'discord', ...notSaved };
+    return { code: 1, lines: [`control: ese token es el bot del perfil "${owner}"; ${controlProfile} necesita su propio bot (no se escribió nada)`], stage: 'discord', ...notSaved };
   }
   const current = (await envValues(envFile)).DISCORD_BOT_TOKEN;
   if (current !== undefined && current !== answers.token && !(await options.reconfigure())) {
-    return { code: 1, lines: [`control: ${PROFILE} ya tiene otro bot; no se cambia (no se escribió nada)`], stage: 'env', ...notSaved };
+    return { code: 1, lines: [`control: ${controlProfile} ya tiene otro bot; no se cambia (no se escribió nada)`], stage: 'env', ...notSaved };
   }
   let createdThisRun = false;
   if (!(await exists(profileDir))) {
-    const created = await run(cli, ['profile', 'create', PROFILE, '--no-skills']);
+    const created = await run(cli, ['profile', 'create', controlProfile, '--no-skills']);
     if (!created.ok) {
       const cause = redactedCause(created.result, [answers.token]);
       return {
         code: 1,
-        lines: [`control: falló "hermes profile create ${PROFILE} --no-skills" (${cause[0]}); no se escribió el token; el init sigue aplicado`, ...cause.slice(1).map((line) => `  ${line}`)],
+        lines: [`control: falló "hermes profile create ${controlProfile} --no-skills" (${cause[0]}); no se escribió el token; el init sigue aplicado`, ...cause.slice(1).map((line) => `  ${line}`)],
         stage: 'profile',
         missing: ['perfil', '.env', 'skill', 'scripts', 'ruta', 'cron'],
         cause,
@@ -635,12 +643,8 @@ export async function connectControlPlane(root: string, answers: ConnectAnswers,
   }
   // design.md §12.4: el `.env` del perfil y después `manifest.control`; con los dos, la conexión queda guardada.
   const envBefore = await fs.readFile(envFile, 'utf8').catch(() => null);
-  await writeProfileEnv(envFile, {
-    DISCORD_BOT_TOKEN: answers.token,
-    DISCORD_ALLOWED_USERS: answers.approver,
-    DISCORD_ALLOWED_CHANNELS: answers.channelId,
-    DISCORD_HOME_CHANNEL: answers.channelId,
-  });
+  // named-hermes-profiles D3: con el mismo bot, otro proyecto comparte el perfil y sus canales y aprobadores se unen.
+  await writeProfileEnv(envFile, controlDiscordValues(await envValues(envFile), answers));
   // design §D9: el gateway solo se reinicia si esta ejecución cambió el `.env` del perfil (o el enrolamiento, el bloque).
   const envChanged = envBefore !== (await fs.readFile(envFile, 'utf8').catch(() => null));
   await options.onStage?.('env');
@@ -682,8 +686,8 @@ export async function connectControlPlane(root: string, answers: ConnectAnswers,
       const view = await resolveListener({
         cli,
         home,
-        profile: PROFILE,
-        route: ROUTE,
+        profile: controlProfile,
+        route: projectHostNames(controlProfile, (await loadManifestContext(root)).manifest.project.id).route,
         probe: options.host.probeWebhook ?? ((port: number) => probeWebhook(port)),
       }).catch(() => null);
       if (view !== null) {
@@ -709,7 +713,7 @@ export async function connectControlPlane(root: string, answers: ConnectAnswers,
     }
   }
   let gatewayHint = '';
-  const status = await run(cli, ['-p', PROFILE, 'gateway', 'status']);
+  const status = await run(cli, ['-p', controlProfile, 'gateway', 'status']);
   // El enrolamiento ya reinició el gateway al cargar el bloque: ese arranque también conecta el bot (un solo reinicio).
   if (status.ok && enrolled.restarted !== true && envChanged) {
     if (`${status.result.stdout}\n${status.result.stderr}`.toLowerCase().includes('multiplexer')) {
@@ -757,7 +761,7 @@ export async function connectControlPlane(root: string, answers: ConnectAnswers,
     };
   }
   const lines = [
-    `control: perfil ${PROFILE} (${profileDir})`,
+    `control: perfil ${controlProfile} (${profileDir})`,
     `control: canal ${answers.channelId}${answers.channelName ? ` (#${answers.channelName})` : ''}`,
     `control: aprobador ${answers.approver}`,
     `control: ttl ${answers.ttlHours} h · expire ${answers.expire}`,

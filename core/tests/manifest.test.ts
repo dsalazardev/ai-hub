@@ -35,7 +35,8 @@ describe('engine invariants', () => {
     expect(engine.roles).toHaveLength(ENGINE_COUNTS.roles);
     expect(engine.commands).toHaveLength(ENGINE_COUNTS.commands);
     expect(engine.labels).toHaveLength(ENGINE_COUNTS.labels);
-    expect(engine.targets).toHaveLength(5);
+    // R-089: cinco destinos por defecto y `codex` opt-in.
+    expect(engine.targets).toHaveLength(6);
   });
 
   it('maps every command to a Spec Kit id with artifacts and terminal states', async () => {
@@ -181,6 +182,50 @@ describe('project manifest v2', () => {
     const manifest = JSON.parse(JSON.stringify(await loadManifest(REPO_ROOT))) as ProjectManifest;
     manifest.targets = ['claude', 'nope'];
     await expect(validateManifestData(manifest)).rejects.toThrow(/nope/);
+  });
+
+  describe('named-hermes-profiles 5.1 — nombres de perfil', () => {
+    /** Errores de validación relativos a perfiles (el manifiesto del repo arrastra otros ajenos a esta prueba). */
+    const profileErrors = async (control?: Record<string, unknown>, advisor?: Record<string, unknown>): Promise<string[]> => {
+      const manifest = JSON.parse(JSON.stringify(await loadManifest(REPO_ROOT))) as ProjectManifest & Record<string, unknown>;
+      if (control !== undefined) {
+        manifest.control = { approvers: ['123456789012345678'], ...control };
+      }
+      if (advisor !== undefined) {
+        manifest.advisor = advisor;
+      }
+      try {
+        await validateManifestData(manifest);
+        return [];
+      } catch (error) {
+        return ((error as { errors?: string[] }).errors ?? [String(error)]).filter((line) => /profile|advisor/.test(line));
+      }
+    };
+
+    it('acepta nombres válidos y distintos', async () => {
+      expect(await profileErrors({ profile: 'gato' }, { profile: 'pepito', channelId: '987654321098765432' })).toEqual([]);
+    });
+
+    it('rechaza un nombre fuera del patrón nombrando el campo', async () => {
+      expect((await profileErrors({ profile: 'Gato' })).join(' ')).toMatch(/profile/);
+    });
+
+    it('rechaza default nombrando la palabra reservada', async () => {
+      expect((await profileErrors({ profile: 'default' })).join(' ')).toMatch(/control\.profile: "default" está reservado/);
+    });
+
+    it('rechaza el mismo nombre para control y advisor, también contra un valor por defecto', async () => {
+      expect((await profileErrors({ profile: 'gato' }, { profile: 'gato' })).join(' ')).toMatch(/advisor\.profile: .*distinto/);
+      expect((await profileErrors({ profile: 'hermes-advisor' })).join(' ')).toMatch(/advisor\.profile/);
+    });
+
+    it('rechaza un campo desconocido del advisor', async () => {
+      expect((await profileErrors(undefined, { profile: 'pepito', approvers: ['1'] })).join(' ')).toMatch(/advisor/);
+    });
+
+    it('un manifiesto sin los campos no produce errores de perfil', async () => {
+      expect(await profileErrors()).toEqual([]);
+    });
   });
 
   it('generates a stable inventory with engine and project counts', async () => {

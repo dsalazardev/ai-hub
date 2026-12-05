@@ -10,6 +10,16 @@ export const PTY_TIMEOUT_MS = 45_000;
 /** Ventana de reintento tras `kill()`: el proceso tarda en morir. */
 export const DEATH_WINDOW_MS = 2_000;
 
+/**
+ * pty-prompt-robustness D1: el prompt del shell de la sonda, seguido o no de secuencias de control en la misma línea
+ * (CSI `ESC[…letra`, OSC `ESC]…BEL` o `ESC]…ESC\`). PowerShell 5.1 escribe tras `PS …>` `ESC[1C`, el título de
+ * ventana y `ESC[?25h`; si llegan en el mismo trozo que el prompt, un patrón anclado a `> ?$` no coincide nunca.
+ */
+export function shellPrompt(platform: NodeJS.Platform = process.platform): RegExp {
+  const controls = '(?:\\x1b\\[[0-9;?]*[A-Za-z]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\))*';
+  return new RegExp(`${platform === 'win32' ? 'PS [^\\r\\n]*>' : '\\$'} ?${controls}$`, 'm');
+}
+
 export interface PtyChild {
   pid: number;
   write(data: string): void;

@@ -9,7 +9,11 @@ import { cmdJudge } from './legacy.js';
 import { cmdGate } from './gate.js';
 import { cmdHook } from './hook.js';
 import { cmdRuns } from '../harness/runs.js';
+import { cmdLocks } from './locks.js';
+import { cmdCaptures } from './captures.js';
+import { cmdOrchestrate } from './orchestrate.js';
 import { cmdControl } from '../control/cli.js';
+import { cmdAdvisor } from '../advisor/cli.js';
 import { cmdReview } from '../review/consolidate.js';
 import { cmdAdopt } from '../adopt/convert.js';
 import { cmdSeal } from './seal.js';
@@ -109,6 +113,10 @@ async function cmdSync(args: ParsedArgs, ctx: CliContext): Promise<number> {
       return 0;
     }
     ctx.io.out(`[OK]    Escritos: ${result.written.length} · Eliminados: ${result.removed.length}`);
+    // D-65 (R-118): lo pendiente se informa; no es un error de sync (sale 0), pero doctor lo marca.
+    for (const line of result.pending) {
+      ctx.io.out(line);
+    }
     return 0;
   } catch (error) {
     if (
@@ -158,7 +166,11 @@ export const COMMANDS: Record<string, CommandSpec> = {
   hooks: { summary: 'Instala hooks de git que fallan abiertos', handler: cmdHooks },
   gate: { summary: 'Verifica artefactos, WIP, sello y comandos del manifiesto', handler: cmdGate },
   runs: { summary: 'Telemetría de ejecuciones con esquema cerrado (start|event|note|end|list)', handler: cmdRuns },
+  locks: { summary: 'Muestra o libera explícitamente un lock X1 (show|release --yes)', handler: cmdLocks },
+  orchestrate: { summary: 'Runner de harnesses: discover informa el estado sin credenciales; run ejecuta una concesión aprobada', handler: cmdOrchestrate },
+  captures: { summary: 'Lista o libera capturas de escrituras externas detectadas (list|release --yes)', handler: cmdCaptures },
   control: { summary: 'Plano de control: tick --dry-run propone; decide, ingest, apply, expire y enroll (hermes-control)', handler: cmdControl },
+  advisor: { summary: 'advisor enroll: inscribe o completa el perfil del advisor (inerte); --check solo lee, --dry-run no escribe', handler: cmdAdvisor },
   review: { summary: 'review consolidate <informes…>: consolida el panel por stdout', handler: cmdReview },
   seal: { summary: 'seal review --verdict <V>: liga el veredicto de revisión al diff real', handler: cmdSeal },
   adopt: { summary: 'Adopta un arnés heredado por fases (--dry-run primero)', handler: cmdAdopt },
@@ -177,8 +189,9 @@ export function printHelp(io: CliIO): void {
   io.out('Uso: ai-hub <comando> [opciones]');
   io.out('');
   io.out(`Comandos (${COMMAND_NAMES.length}):`);
+  const width = Math.max(...COMMAND_NAMES.map((name) => name.length)) + 1;
   for (const name of COMMAND_NAMES) {
-    io.out(`  ${name.padEnd(10)} ${COMMANDS[name].summary}`);
+    io.out(`  ${name.padEnd(width)} ${COMMANDS[name].summary}`);
   }
   io.out('');
   io.out('add agent acepta cualquier agente del catálogo, no solo los del preset.');

@@ -1,47 +1,37 @@
-# Estado de la sesión — fabrica-verificable archivado con deudas — 2026-11-13
+# Estado de la sesión — cierre de `named-hermes-profiles` — 2026-12-05
 
-**Changes activos:** ninguno. Archivado hoy: `2026-11-13-fabrica-verificable` (33/43 tareas; 10 con deuda aceptada).
-**Versión:** 0.16.0 sin cambios. El release es del propietario.
-**Estado de implementación:** hitos 1–5 aplicados; hitos 6 y 7 no ejecutados (ver deudas).
+- **Rama:** `codex/harden-harness-orchestration`, HEAD `3680d80`, igual a origin. No hay commits nuevos: todo el trabajo está en el árbol, sin commit. Sin merge ni push.
+- **Versión:** `core/package.json` en 0.19.0, sin publicar. 0.18.0 sigue siendo la última del registro (shasum `04321796…`).
+- **Changes archivados:**
+  - `2026-12-04-harden-harness-orchestration` (161/161);
+  - `2026-12-05-named-hermes-profiles` (21/21). Deltas aplicados: `dev-cli`, `hermes-advisor` y `hermes-control` actualizados; `host-profiles` creada. +25 requisitos añadidos y ~4 modificados.
+- **Changes activos:**
+  - `pty-prompt-robustness`, 3/3, sin archivar. Arregla la carrera del prompt en la sonda pty; queda a la espera de tu revisión.
+  - `harden-deferred`, 0/15, no se tocó. Espera los accesos (GitLab de prueba, Hermes desechable) y las decisiones de su design.md.
 
-## Cerrado
+## Suite (por lotes: no es una ejecución única de `npm test`)
 
-- Resolvedor único del listener (`core/src/control/listener.ts`) consumido por el enrolamiento, `control enroll --check` y `doctor`.
-- Espera tras reinicio con backoff, tope de 300 s (`AI_HUB_WEBHOOK_WAIT_SECONDS`), estado `pendiente` y `--check --wait`.
-- Escritor único atómico de `manifest.yaml` (`core/src/manifest/write.ts`) con gate de escritores.
-- Sellado del lock sin escribir destinos (`sealLock`); si un destino cambia, cae a `runSync` avisando cuántos pisa.
-- Idempotencia del paso de control sin re-enrolar ni reiniciar; migración de 0.16.0 con `--declare-tracker`.
-- Captura de solo lectura del Hermes real (tarea 1.1): registrada en `.planning/findings.md`.
-- Sincronización inline de los cuatro deltas sobre `openspec/specs/`: 12 requisitos añadidos y 4 modificados
-  (hermes-control 4+2, dev-cli 4+1, interactive-onboarding 1+2, control-onboarding 2+1). Verificado: recuentos
-  49, 76, 14 y 25; cada bloque añadido aparece una vez; cada bloque modificado coincide con su delta.
-- Archivo: `openspec/changes/archive/2026-11-13-fabrica-verificable/`.
-- Detalle de pruebas, desviaciones y mediciones en `impl_fabrica-verificable.md`.
+- Ejecución única descartada: en segundo plano la detuvo Claude Code por memoria crítica, y en primer plano supera el límite de 10 minutos.
+- Comando: `vitest run --maxWorkers=1 --shard=i/11`, i = 1…11, tras todos los cambios. Resultado:
+  - **91 archivos:** 90 aprobados, 1 omitido, 0 fallidos.
+  - **1389 pruebas:** 1380 aprobadas, 0 fallidas, 9 omitidas.
+  - Suma de duraciones: 2251,26 s.
+- `idea-input-pty.test.ts` corrió en el lote 4: 9 aprobadas, con los cuatro casos del nivel 3 en verde.
+- typecheck, build, `manifest:build` y `manifest:check` salen 0.
+- `openspec validate --all --strict`: 14 aprobados y 6 fallidos. Los 6 fallan solo por los 18 avisos heredados de «Requirement text is very long», sin ningún ERROR.
+- CI: verde para `3680d80` (run 45745788318). No cubre el árbol sin commit.
 
-## Deudas aceptadas al archivar (`impl_fabrica-verificable.md`)
+## Paquete 0.19.0 (`npm pack --dry-run`, dos veces iguales)
 
-- Hitos 6 y 7 completos (10 tareas): suite opt-in contra gateway real, fixture del store, medición del arranque en
-  frío, README, verificación integral y reproducción con el CLI.
-- Tarea 1.1 no medible: el perfil `hermes-control` ya no existía en el host al ejecutarla; el disparador real del
-  fallo 1 queda sin observación y se cubre por fixture.
-- El presupuesto restante de la espera no se implementó: el check tras un reinicio usa el tope completo.
-- La prueba 4.2 no se vio fallar antes del arreglo; su rojo equivalente es la medición con el CLI.
-- Timeouts de 10 s con cinco archivos en paralelo; repetidos en aislado pasan. Sin fijar workers.
-- El gate de escritores es por línea y no detecta una ruta construida en una variable.
+| | entradas | tamaño | desempaquetado | shasum |
+|---|---|---|---|---|
+| 0.18.0 (registro) | 2092 | 4.821.154 | 13.593.120 | `04321796019d5f47ca7ddab78a821af4fb447799` |
+| 0.19.0 (árbol) | 2104 | 4.844.194 | 13.670.861 | `e7600d02cddc2f758973c011fa16f593db2112d5` |
 
-## Correcciones del archivado
+## Deudas declaradas
 
-- `dev-cli`, escenario «Plan contract»: `init --plan --declare-tracker` pasa a `init --dry-run --declare-tracker`
-  (`--plan` no existe en el CLI).
-- Los specs principales no están en git (`openspec/` es ignorado): no hay línea base versionada. La verificación
-  fue por recuentos y bloques, no por `git diff`.
-- Los nombres de función (`resolveListener`, `sealLock`) no aparecen en los requisitos: describen comportamiento.
-  Los nombres viven en `design.md`, archivado con el change.
-
-## Abierto (decide el propietario)
-
-- Hitos 6 y 7 (ver deudas), con autorización y tiempo aparte.
-- `hermesHome()` no respeta `HERMES_HOME`; solo el check `control:webhook` de `doctor` lo hace.
-- Validación global: `openspec validate --all --strict` sale 1 por avisos de longitud preexistentes en
-  `agent-guardrails`, `control-onboarding`, `dev-cli`, `preset-system` y `spec-kit-pipeline`. Ninguno es de este change.
-- Release (versión, CHANGELOG) y prueba real con Hermes y GitLab.
+1. **Gateway compartido sin verificar** (design de named › ASSUMPTION: shared gateway). El resumen dice «advisor: inscrito (sin verificar el gateway)», línea que fija `advisor-enroll.test.ts`.
+2. **Sin verificar:** las reglas de nombres de Hermes, la unicidad de jobs y `cron remove`. Se aplica el fallback de `findings.md` › 1.1.
+3. **Causa de 1 y 2:** el binario de Hermes sale 1 en un `HERMES_HOME` vacío (`no dependency environment is committed for this install; run hermes pm repair`), y `pm repair` no se ejecuta sin la persona.
+4. **`harden-deferred`:** 0/15.
+5. **Commit, push, CI, archivo de `pty-prompt-robustness` y publicación:** los hace la persona.
