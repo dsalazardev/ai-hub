@@ -387,3 +387,28 @@ describe('fase 2 — plantilla de la ruta (2.3)', () => {
     expect(template).not.toMatch(/\bbash |\bcurl\b|TOKEN=|telegram/i);
   });
 });
+
+describe('tick --online --labels-from codifica el proyecto resuelto (tracker-project-path 1.3)', () => {
+  it.each([
+    ['crudo', 'grp/demo'],
+    ['ya codificado', 'grp%2Fdemo'],
+  ])('con el valor %s en .ai-hub/.env pide /projects/grp%%2Fdemo/issues/7', async (_label, value) => {
+    await consumer();
+    await fs.writeFile(
+      path.join(root, '.ai-hub', '.env'),
+      `GITLAB_URL=https://gitlab.example.test\nGITLAB_TOKEN=${TOKEN_SENTINEL}\nGITLAB_PROJECT_PATH=${value}\n`,
+    );
+    await feature('001-demo');
+    await fs.writeFile(path.join(root, 'labels.json'), JSON.stringify([{ feature: '001-demo', iid: 7, labels: ['ai::in-spec'] }]));
+    const calls: string[] = [];
+    await runTick(root, {
+      online: true,
+      labelsFrom: 'labels.json',
+      fetch: async (url) => {
+        calls.push(url);
+        return { status: 200, json: async () => ({ labels: ['ai::in-spec'] }) };
+      },
+    });
+    expect(calls).toEqual(['https://gitlab.example.test/api/v4/projects/grp%2Fdemo/issues/7']);
+  });
+});

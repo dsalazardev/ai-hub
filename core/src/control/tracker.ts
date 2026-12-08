@@ -1,4 +1,4 @@
-import { readHarnessEnv } from '../env/dotenv.js';
+import { HARNESS_ENV_FILE, readHarnessEnv } from '../env/dotenv.js';
 import type { ProjectManifest } from '../manifest/manifest.js';
 
 /**
@@ -134,6 +134,191 @@ export function projectSegment(project: string): string {
   return project.includes('/') ? encodeURIComponent(project) : project;
 }
 
+/** Acción que repara un proyecto ausente, inválido o en conflicto. */
+export const SET_PROJECT_ACTION = 'ai-hub tracker set-project <ruta>';
+/** Fuente del proyecto en el manifiesto. */
+export const MANIFEST_PROJECT_SOURCE = 'manifest.tracker.project';
+
+/** Reglas de formato del proyecto (tracker-integration › A project value is validated before it is stored). */
+export type ProjectRule =
+  | 'bad_escape'
+  | 'scheme_or_host'
+  | 'leading_or_trailing_slash'
+  | 'empty_segment'
+  | 'segment_characters'
+  | 'git_or_atom_suffix'
+  | 'single_segment'
+  | 'owner_repo';
+
+export const PROJECT_RULE_MESSAGES: Readonly<Record<ProjectRule, string>> = {
+  bad_escape: 'contiene un escape % mal formado',
+  scheme_or_host: 'es una URL: escribe solo la ruta después del host',
+  leading_or_trailing_slash: 'no puede empezar ni terminar en /',
+  empty_segment: 'tiene un segmento vacío (//)',
+  segment_characters:
+    'cada segmento empieza y termina en letra o dígito y solo usa letras, dígitos, _, . y - sin dos especiales seguidos',
+  git_or_atom_suffix: 'el último segmento no puede terminar en .git ni .atom',
+  single_segment: 'necesita al menos grupo/proyecto (o un id numérico)',
+  owner_repo: 'debe ser propietario/repositorio',
+};
+
+export type ProjectValidation = { ok: true; raw: string; id: boolean } | { ok: false; rule: ProjectRule };
+
+/**
+ * Valida un proyecto del tracker. Recorta, decodifica cualquier `%XX` y aplica las reglas del tipo: las de GitLab salen
+ * de su documentación (docs.gitlab.com/user/reserved_names); las de GitHub son permisivas porque no están verificadas.
+ */
+export function validateProject(kind: TrackerKind, input: string): ProjectValidation {
+  let raw: string;
+  try {
+    raw = decodeURIComponent(input.trim());
+  } catch {
+    return { ok: false, rule: 'bad_escape' };
+  }
+  if (raw.includes('://')) {
+    return { ok: false, rule: 'scheme_or_host' };
+  }
+  if (raw.startsWith('/') || raw.endsWith('/')) {
+    return { ok: false, rule: 'leading_or_trailing_slash' };
+  }
+  const segments = raw.split('/');
+  if (kind === 'github') {
+    const shape = segments.length === 2 && segments.every((segment) => /^[A-Za-z0-9_.-]+$/.test(segment));
+    return shape ? { ok: true, raw, id: false } : { ok: false, rule: 'owner_repo' };
+  }
+  if (/^\d+$/.test(raw)) {
+    return { ok: true, raw, id: true };
+  }
+  if (segments.some((segment) => segment === '')) {
+    return { ok: false, rule: 'empty_segment' };
+  }
+  if (segments.length < 2) {
+    return { ok: false, rule: 'single_segment' };
+  }
+  if (!segments.every((segment) => /^[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)*$/.test(segment))) {
+    return { ok: false, rule: 'segment_characters' };
+  }
+  if (/\.(git|atom)$/.test(segments[segments.length - 1])) {
+    return { ok: false, rule: 'git_or_atom_suffix' };
+  }
+  return { ok: true, raw, id: false };
+}
+
+export type ProjectResolution =
+  | { state: 'resolved'; raw: string; source: 'manifest' | 'legacy' | 'both'; segment: string }
+  | { state: 'missing' }
+  | { state: 'conflict'; sources: [string, string]; caseOnly: boolean }
+  | { state: 'invalid'; source: string; rule: ProjectRule };
+
+/** Nombre visible de la fuente heredada (`.ai-hub/.env › <projectEnvKey>`). */
+export function legacyProjectSource(descriptor: TrackerDescriptor): string {
+  return `${HARNESS_ENV_FILE} › ${descriptor.projectEnvKey}`;
+}
+
+/**
+ * Única fuente de verdad del proyecto (design D1): `manifest.tracker.project` y la variable heredada de `.ai-hub/.env`
+ * (`env` es ese archivo, nunca el entorno del proceso). Ambas se decodifican y se comparan exactamente: el mismo proyecto
+ * en dos formas resuelve; proyectos distintos, una diferencia solo de mayúsculas o una ruta frente a un id fallan cerrado.
+ */
+export function resolveProject(
+  manifest: Pick<ProjectManifest, 'tracker'>,
+  env: Record<string, string>,
+  descriptor: TrackerDescriptor,
+): ProjectResolution {
+  const candidates: { source: string; value: string }[] = [];
+  const declared = manifest.tracker?.project?.trim();
+  if (declared) {
+    candidates.push({ source: MANIFEST_PROJECT_SOURCE, value: declared });
+  }
+  const legacy = env[descriptor.projectEnvKey]?.trim();
+  if (legacy) {
+    candidates.push({ source: legacyProjectSource(descriptor), value: legacy });
+  }
+  if (candidates.length === 0) {
+    return { state: 'missing' };
+  }
+  const valid: { source: string; raw: string; id: boolean }[] = [];
+  for (const candidate of candidates) {
+    const result = validateProject(descriptor.kind, candidate.value);
+    if (!result.ok) {
+      return { state: 'invalid', source: candidate.source, rule: result.rule };
+    }
+    valid.push({ source: candidate.source, raw: result.raw, id: result.id });
+  }
+  const [first, second] = valid;
+  if (second !== undefined && first.raw !== second.raw) {
+    return {
+      state: 'conflict',
+      sources: [first.source, second.source],
+      caseOnly: first.id === second.id && first.raw.toLowerCase() === second.raw.toLowerCase(),
+    };
+  }
+  const source = second !== undefined ? 'both' : first.source === MANIFEST_PROJECT_SOURCE ? 'manifest' : 'legacy';
+  const segment = descriptor.kind === 'gitlab' && !first.id ? encodeURIComponent(first.raw) : first.raw;
+  return { state: 'resolved', raw: first.raw, source, segment };
+}
+
+/** Causa de una configuración del tracker incompleta (hermes-control › An incomplete tracker configuration is noticed once). */
+export type TrackerConfigCause = 'no-tracker' | 'missing-keys' | 'missing-project' | 'invalid-project' | 'conflict';
+
+/** Error de configuración con su causa: el poll lo avisa una vez y los comandos manuales salen 2. */
+export class TrackerConfigError extends TrackerError {
+  constructor(
+    readonly configCause: TrackerConfigCause,
+    message: string,
+  ) {
+    super(message, null);
+    this.name = 'TrackerConfigError';
+  }
+}
+
+/** Explica un estado no resuelto del proyecto: fuentes y regla, nunca valores. */
+export function projectProblem(resolution: Exclude<ProjectResolution, { state: 'resolved' }>, descriptor: TrackerDescriptor): string {
+  switch (resolution.state) {
+    case 'missing':
+      return `falta la ruta del proyecto (${MANIFEST_PROJECT_SOURCE} o ${legacyProjectSource(descriptor)}); ejecuta ${SET_PROJECT_ACTION}`;
+    case 'invalid':
+      return `la ruta del proyecto en ${resolution.source} no es válida (${resolution.rule}: ${PROJECT_RULE_MESSAGES[resolution.rule]}); ejecuta ${SET_PROJECT_ACTION}`;
+    case 'conflict':
+      return (
+        `la ruta del proyecto no coincide entre ${resolution.sources[0]} y ${resolution.sources[1]}; ` +
+        (resolution.caseOnly
+          ? `solo cambian las mayúsculas: ejecuta ${SET_PROJECT_ACTION} --verify para guardar la forma canónica`
+          : `quita ${descriptor.projectEnvKey} de ${HARNESS_ENV_FILE} o iguala ambas con ${SET_PROJECT_ACTION}`)
+      );
+  }
+}
+
+/** Causa del poll para un estado no resuelto. */
+export function projectCause(state: 'missing' | 'invalid' | 'conflict'): TrackerConfigCause {
+  return state === 'missing' ? 'missing-project' : state === 'invalid' ? 'invalid-project' : 'conflict';
+}
+
+/**
+ * Lee `manifest.tracker`, `.ai-hub/.env` y el proyecto resuelto; lanza `TrackerConfigError` con la causa y la acción.
+ * Los mensajes nombran claves y fuentes, jamás valores.
+ */
+async function harnessTrackerConfig(
+  root: string,
+  manifest: ProjectManifest,
+): Promise<{ base: string; token: string; project: string }> {
+  const tracker = manifest.tracker;
+  if (!tracker) {
+    throw new TrackerConfigError('no-tracker', 'el plano de control necesita manifest.tracker');
+  }
+  const env = (await readHarnessEnv(root)) ?? {};
+  const missing = [tracker.urlEnv, tracker.tokenEnv].filter((key) => !env[key]);
+  if (missing.length > 0) {
+    throw new TrackerConfigError('missing-keys', `faltan en ${HARNESS_ENV_FILE}: ${missing.join(', ')}`);
+  }
+  const descriptor = trackerDescriptor(tracker.kind);
+  const resolution = resolveProject(manifest, env, descriptor);
+  if (resolution.state !== 'resolved') {
+    throw new TrackerConfigError(projectCause(resolution.state), projectProblem(resolution, descriptor));
+  }
+  return { base: env[tracker.urlEnv], token: env[tracker.tokenEnv], project: resolution.raw };
+}
+
 export class GitlabTracker {
   protected userId: number | null = null;
 
@@ -162,16 +347,8 @@ export class GitlabTracker {
 
   /** Construye el cliente desde `manifest.tracker` y `.ai-hub/.env`; los errores nombran claves, nunca valores. */
   static async fromHarness(root: string, manifest: ProjectManifest, doFetch: TrackerFetch): Promise<GitlabTracker> {
-    const tracker = manifest.tracker;
-    if (!tracker) {
-      throw new TrackerError('el plano de control necesita manifest.tracker', null);
-    }
-    const env = (await readHarnessEnv(root)) ?? {};
-    const missing = [tracker.urlEnv, tracker.tokenEnv, 'GITLAB_PROJECT_PATH'].filter((key) => !env[key]);
-    if (missing.length > 0) {
-      throw new TrackerError(`faltan en .ai-hub/.env: ${missing.join(', ')}`, null);
-    }
-    return new GitlabTracker(env[tracker.urlEnv], env.GITLAB_PROJECT_PATH, env[tracker.tokenEnv], doFetch);
+    const { base, project, token } = await harnessTrackerConfig(root, manifest);
+    return new GitlabTracker(base, project, token, doFetch);
   }
 
   /** URL base del tracker (sin barra final): parte de la identidad completa de una issue. */
@@ -526,16 +703,8 @@ export class GithubTracker extends GitlabTracker {
   }
 
   static async fromGithubHarness(root: string, manifest: ProjectManifest, doFetch: TrackerFetch): Promise<GithubTracker> {
-    const tracker = manifest.tracker;
-    if (!tracker) {
-      throw new TrackerError('el plano de control necesita manifest.tracker', null);
-    }
-    const env = (await readHarnessEnv(root)) ?? {};
-    const missing = [tracker.urlEnv, tracker.tokenEnv, 'GITHUB_REPOSITORY'].filter((key) => !env[key]);
-    if (missing.length > 0) {
-      throw new TrackerError(`faltan en .ai-hub/.env: ${missing.join(', ')}`, null);
-    }
-    return new GithubTracker(env[tracker.urlEnv], env.GITHUB_REPOSITORY, env[tracker.tokenEnv], doFetch);
+    const { base, project, token } = await harnessTrackerConfig(root, manifest);
+    return new GithubTracker(base, project, token, doFetch);
   }
 
   override get projectPath(): string {
@@ -736,6 +905,10 @@ export interface TrackerDescriptor {
   identityUrl(base: string): string;
   identityName(body: unknown): unknown;
   issueUrl(base: string, project: string, iid: number): string;
+  /** Lectura del proyecto para la verificación opcional (tracker-project-path D8). */
+  projectUrl(base: string, project: string): string;
+  /** Ruta canónica que devuelve esa lectura (`path_with_namespace` / `full_name`). */
+  canonicalProject(body: unknown): unknown;
   labelsOf(body: unknown): string[];
   /** Introspección documentada de permisos del token; `false` = no verificada. */
   tokenIntrospection: boolean;
@@ -753,6 +926,8 @@ export const TRACKER_DESCRIPTORS: Readonly<Record<TrackerKind, TrackerDescriptor
     identityUrl: (base) => `${trim(base)}/api/v4/user`,
     identityName: (body) => asRecord(body).username,
     issueUrl: (base, project, iid) => `${trim(base)}/api/v4/projects/${project}/issues/${iid}`,
+    projectUrl: (base, project) => `${trim(base)}/api/v4/projects/${project}`,
+    canonicalProject: (body) => asRecord(body).path_with_namespace,
     labelsOf: (body) => asList(asRecord(body).labels).filter((label): label is string => typeof label === 'string'),
     tokenIntrospection: true,
     webhookIngest: true,
@@ -764,6 +939,8 @@ export const TRACKER_DESCRIPTORS: Readonly<Record<TrackerKind, TrackerDescriptor
     identityUrl: (base) => `${trim(base)}/user`,
     identityName: (body) => asRecord(body).login,
     issueUrl: (base, project, iid) => `${trim(base)}/repos/${project}/issues/${iid}`,
+    projectUrl: (base, project) => `${trim(base)}/repos/${project}`,
+    canonicalProject: (body) => asRecord(body).full_name,
     labelsOf: (body) =>
       asList(asRecord(body).labels)
         .map((label) => (typeof label === 'string' ? label : asRecord(label).name))

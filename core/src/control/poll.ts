@@ -3,12 +3,12 @@ import { reconcileDeliveries } from '../delivery/reconcile.js';
 import { appendRunEvent } from '../harness/runs.js';
 import { applyPreapproved, expireDecisions } from './apply.js';
 import { requireSettings, runDecide } from './decide.js';
-import { CIRCUIT_THRESHOLD, claimCorruptNotice, clearNotice, readHealth, updateHealth, type PollHealth } from './health.js';
+import { CIRCUIT_THRESHOLD, claimCorruptNotice, clearNotice, clearNoticePrefix, readHealth, updateHealth, type PollHealth } from './health.js';
 import { controlSettings } from './ledger.js';
 import { profiles } from './profiles.js';
 import { renderDiscord } from './render.js';
 import { boardIssues } from './tick.js';
-import { defaultTrackerFetch, trackerFromHarness, TrackerError, type TrackerFetch } from './tracker.js';
+import { defaultTrackerFetch, trackerFromHarness, TrackerConfigError, TrackerError, type TrackerFetch } from './tracker.js';
 
 /**
  * `ai-hub control poll` (R-009–R-011): una ejecución del cron con tres fases separadas.
@@ -65,6 +65,8 @@ async function telemetry(root: string, now: Date, durationMs: number, failure: T
 
 /** Huella del aviso único por `manifest.control` ausente. */
 export const CONTROL_MISSING = 'control-missing';
+/** Prefijo de las huellas del aviso único por configuración del tracker (`tracker-config:<causa>`). */
+export const TRACKER_CONFIG_NOTICE = 'tracker-config:';
 
 export async function runPoll(root: string, options: PollOptions = {}): Promise<PollOutcome> {
   const now = options.now ?? new Date();
@@ -102,8 +104,23 @@ export async function runPoll(root: string, options: PollOptions = {}): Promise<
     return { code: 0, lines: [] };
   }
 
+  // tracker-project-path D3: una configuración del tracker incompleta se avisa una vez por causa, con la acción, y sale 0;
+  // no es una caída del tracker, así que no toca la salud, el circuito ni la telemetría.
+  let tracker: Awaited<ReturnType<typeof trackerFromHarness>>;
+  try {
+    tracker = await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch);
+  } catch (error) {
+    if (!(error instanceof TrackerConfigError)) {
+      throw error;
+    }
+    const first = await claimCorruptNotice(root, `${TRACKER_CONFIG_NOTICE}${error.configCause}`);
+    return {
+      code: 0,
+      lines: first ? [`[ai-hub] poll sin tracker utilizable (${error.configCause}): ${error.message}. No se lee el tablero y no volverá a avisar hasta que cambie la causa.`] : [],
+    };
+  }
+  await clearNoticePrefix(root, TRACKER_CONFIG_NOTICE);
   const started = Date.now();
-  const tracker = await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch);
   let board: Awaited<ReturnType<typeof boardIssues>>;
   try {
     board = await boardIssues(tracker);

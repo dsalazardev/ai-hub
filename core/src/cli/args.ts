@@ -30,6 +30,9 @@ const BOOLEAN_FLAGS = new Set([
   // named-hermes-profiles: booleanos de unenroll e init.
   'legacy',
   'advisor-pending',
+  // tracker-project-path: `tracker set-project <ruta> --verify` y `init --yes --declare-tracker`.
+  'verify',
+  'declare-tracker',
 ]);
 
 export function parseArgs(argv: string[]): ParsedArgs {

@@ -5,7 +5,7 @@ import { runIngest } from './ingest.js';
 import { applyPreapproved, applyReply, expireDecisions, type ApplyOutcome } from './apply.js';
 import { renderDiscord, renderJson } from './render.js';
 import { cmdTick, TICK_USAGE } from './tick.js';
-import { defaultTrackerFetch, trackerFromHarness, TrackerError, type TrackerFetch } from './tracker.js';
+import { defaultTrackerFetch, trackerFromHarness, TrackerConfigError, TrackerError, type TrackerFetch } from './tracker.js';
 import { openChangeRequest } from '../delivery/change-request.js';
 import { runEnroll, type EnrollMode } from './enroll.js';
 import { canExecute, HermesNotFoundError, HermesVersionError, resolveHermes, supportsCronPause, type ResolverHost } from './hermes.js';
@@ -80,6 +80,10 @@ export function reportError(error: unknown, ctx: CliContext): number {
   if (error instanceof HermesVersionError) {
     ctx.io.err(error.message);
     return 1;
+  }
+  if (error instanceof TrackerConfigError) {
+    ctx.io.err(error.message);
+    return 2;
   }
   if (error instanceof TrackerError) {
     ctx.io.err(error.message);

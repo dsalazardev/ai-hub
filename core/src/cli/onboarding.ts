@@ -44,6 +44,8 @@ import { CONNECT_USAGE, TOKEN_FLAG_REFUSED, connectFromFlagsReport, contextHost,
 import { advisorPending } from '../advisor/enroll.js';
 import { DECLARE_TRACKER_ACTION, ENROLL_ACTION, RETAKE_ACTION, RETAKE_PROVIDE, isolate, printReports, type IntegrationReport } from './integrations.js';
 import { HARNESS_ENV_FILE, readHarnessEnv } from '../env/dotenv.js';
+import { PROJECT_RULE_MESSAGES, projectProblem, resolveProject, SET_PROJECT_ACTION, trackerDescriptor, validateProject } from '../control/tracker.js';
+import { setTrackerProject } from './tracker-project.js';
 import { connectionSaved } from '../control/onboard.js';
 import {
   ENGINE_AGENTS_DIR,
@@ -636,7 +638,9 @@ export type TrackerDeclaration =
   /** Ya declaraba un tracker: se conserva tal cual, aunque use otros nombres de variable. */
   | { state: 'kept' }
   | { state: 'missing' }
-  | { state: 'declared' };
+  | { state: 'declared' }
+  /** tracker-project-path: un bloque existente recibió solo `project`. */
+  | { state: 'updated' };
 
 /** ¿Declara ya el manifiesto un tracker? Solo lectura; se consulta antes de escribir ninguna credencial. */
 export async function inspectManifestTracker(root: string): Promise<TrackerDeclaration> {
@@ -653,36 +657,62 @@ export async function inspectManifestTracker(root: string): Promise<TrackerDecla
  * `manifest/write.ts`. Orden: primero el manifiesto y su inventario, después se sella `sync.lock.json` con
  * `sealOrSync` (sin escribir destinos cuando ninguno cambia), porque `manifest.yaml` es una fuente del lock.
  */
-export async function declareTracker(root: string, notify?: (line: string) => void): Promise<TrackerDeclaration> {
+export async function declareTracker(
+  root: string,
+  notify?: (line: string) => void,
+  options: { project?: string } = {},
+): Promise<TrackerDeclaration> {
   const inspected = await inspectManifestTracker(root);
-  if (inspected.state !== 'missing') {
+  const project = options.project;
+  if (inspected.state !== 'missing' && !(inspected.state === 'kept' && project !== undefined)) {
     return inspected;
   }
-  const updated = await updateManifestBlock(root, 'tracker', { ...DEFAULT_TRACKER });
+  // tracker-project-path D5: un bloque nuevo lleva el proyecto; uno existente gana solo `project` y conserva el resto.
+  const updated =
+    inspected.state === 'missing'
+      ? await updateManifestBlock(root, 'tracker', { ...DEFAULT_TRACKER, ...(project !== undefined ? { project } : {}) })
+      : await updateManifestBlock(root, 'tracker', (previous: unknown) => ({ ...(previous as Record<string, unknown>), project }));
   if (updated.state === 'absent' || updated.state === 'invalid') {
     return updated;
+  }
+  if (updated.state === 'unchanged') {
+    return { state: 'kept' };
   }
   await loadManifestContext(root);
   await writeInventory(root);
   await sealOrSync(root, notify);
-  return { state: 'declared' };
+  return { state: inspected.state === 'missing' ? 'declared' : 'updated' };
 }
 
-/** Claves del tracker que faltan en `.ai-hub/.env`; solo presencia, ningún valor sale de aquí. `null`: no hay archivo. */
+/** Nombres de las variables del tracker: los del bloque declarado o, sin bloque, los de `DEFAULT_TRACKER`. */
+async function declaredTrackerKeys(root: string): Promise<[string, string]> {
+  const loaded = await readManifestDocument(root);
+  const tracker = 'state' in loaded ? null : (loaded.doc.toJS() as { tracker?: { urlEnv?: unknown; tokenEnv?: unknown } } | null)?.tracker;
+  return tracker && typeof tracker.urlEnv === 'string' && typeof tracker.tokenEnv === 'string'
+    ? [tracker.urlEnv, tracker.tokenEnv]
+    : [DEFAULT_TRACKER.urlEnv, DEFAULT_TRACKER.tokenEnv];
+}
+
+/**
+ * Claves del tracker que faltan en `.ai-hub/.env`, con los nombres declarados en `manifest.tracker` (dev-cli › Missing
+ * tracker keys are judged by the declared names); solo presencia, ningún valor sale de aquí. `null`: no hay archivo.
+ */
 export async function trackerEnvMissing(root: string): Promise<string[] | null> {
   const values = await readHarnessEnv(root);
   if (values === null) {
     return null;
   }
-  return [DEFAULT_TRACKER.urlEnv, DEFAULT_TRACKER.tokenEnv].filter((key) => !values[key] || values[key] === 'CHANGEME');
+  return (await declaredTrackerKeys(root)).filter((key) => !values[key] || values[key] === 'CHANGEME');
 }
 
 /**
- * `init --yes [--declare-tracker]` (fabrica-verificable §D6): la vía consentida y sin terminal para una instalación
- * que ya tiene las claves en `.ai-hub/.env` y no declara el tracker. Sin la bandera nunca declara: nombra el hueco.
- * No lee ningún token de banderas ni de la entrada estándar, no escribe `.ai-hub/.env` y no sustituye un bloque.
+ * `init --yes [--declare-tracker] [--tracker-project <ruta>]` (fabrica-verificable §D6, tracker-project-path 6.1): la vía
+ * consentida y sin terminal para una instalación que ya tiene las claves en `.ai-hub/.env`. Sin `--declare-tracker`
+ * nunca declara: nombra el hueco. Con `--tracker-project` valida y escribe solo `manifest.tracker.project` (pasos 2-5 de
+ * D8). No lee ningún token de banderas ni de la entrada estándar, no escribe `.ai-hub/.env` y no cambia los nombres de
+ * variables de un bloque existente. Sin un proyecto resoluble la línea queda `pendiente` con `set-project`.
  */
-export async function trackerFromFlags(declare: boolean, ctx: CliContext): Promise<IntegrationReport | null> {
+export async function trackerFromFlags(declare: boolean, ctx: CliContext, project: string | null = null): Promise<IntegrationReport | null> {
   const declared = await inspectManifestTracker(ctx.root);
   const missing = await trackerEnvMissing(ctx.root);
   if (!declare) {
@@ -691,29 +721,67 @@ export async function trackerFromFlags(declare: boolean, ctx: CliContext): Promi
         `tracker: .ai-hub/.env ya tiene ${DEFAULT_TRACKER.urlEnv} y ${DEFAULT_TRACKER.tokenEnv} y manifest.yaml no declara el tracker; decláralo con ${DECLARE_TRACKER_ACTION} (o ai-hub init en una terminal)`,
       );
     }
+    if (project !== null) {
+      ctx.io.err(`tracker: --tracker-project solo se aplica con --declare-tracker; no se escribió nada`);
+    }
     return null;
-  }
-  if (declared.state === 'kept') {
-    ctx.io.out('tracker: manifest.tracker ya existía y se conservó tal cual');
-    return { name: 'tracker', state: 'completada', stage: null, action: null };
   }
   if (declared.state === 'invalid' || declared.state === 'absent') {
     const problem = declared.state === 'invalid' ? `manifest.yaml ${declared.problem}` : 'no hay manifest.yaml';
     ctx.io.err(`tracker: ${problem}; no se declaró nada`);
     return { name: 'tracker', state: 'fallida', stage: 'tracker-manifest', action: 'ai-hub init', cause: [problem] };
   }
-  if (missing === null || missing.length > 0) {
+  if (project !== null) {
+    const kind = declared.state === 'kept' ? (await loadManifestContext(ctx.root)).manifest.tracker?.kind ?? 'gitlab' : DEFAULT_TRACKER.kind;
+    const checked = validateProject(kind, project);
+    if (!checked.ok) {
+      const cause = `--tracker-project no es válida (${checked.rule}: ${PROJECT_RULE_MESSAGES[checked.rule]})`;
+      ctx.io.err(`tracker: ${cause}; no se escribió nada`);
+      return { name: 'tracker', state: 'fallida', stage: 'tracker-project', action: SET_PROJECT_ACTION, cause: [cause] };
+    }
+  }
+  if (declared.state === 'missing' && (missing === null || missing.length > 0)) {
     const cause = missing === null ? `no existe ${HARNESS_ENV_FILE}` : `falta en ${HARNESS_ENV_FILE}: ${missing.join(', ')}`;
     ctx.io.err(`tracker: ${cause}; no se declaró nada (--declare-tracker no escribe credenciales)`);
     return { name: 'tracker', state: 'pendiente', stage: 'tracker-env', action: 'ai-hub init', cause: [cause] };
   }
-  const outcome = await declareTracker(ctx.root, (line) => ctx.io.err(line));
-  if (outcome.state !== 'declared') {
-    const problem = outcome.state === 'invalid' ? `manifest.yaml ${outcome.problem}` : 'manifest.yaml cambió durante el paso';
-    return { name: 'tracker', state: 'fallida', stage: 'tracker-manifest', action: 'ai-hub init', cause: [problem] };
+  if (project !== null) {
+    const result = await setTrackerProject(ctx.root, project, { declare: true, notify: (line) => ctx.io.err(line) });
+    if (result.state === 'written' || result.state === 'unchanged') {
+      ctx.io.out(
+        `tracker: manifest.tracker.project = ${result.raw}${declared.state === 'missing' ? ' en un bloque nuevo {kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN}' : ''}; sync.lock.json sellado y .ai-hub/.env no se tocó`,
+      );
+      return { name: 'tracker', state: 'completada', stage: null, action: null };
+    }
+    const cause =
+      result.state === 'conflict' ? result.message : result.state === 'manifest' ? result.problem : result.state === 'invalid' ? result.rule : 'manifest.yaml no declara el tracker';
+    ctx.io.err(`tracker: ${cause}; no se escribió nada`);
+    return { name: 'tracker', state: 'fallida', stage: 'tracker-project', action: SET_PROJECT_ACTION, cause: [cause] };
   }
-  ctx.io.out('tracker: manifest.tracker quedó declarado {kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN} y sync.lock.json sellado; .ai-hub/.env no se tocó');
-  return { name: 'tracker', state: 'completada', stage: null, action: null };
+  if (declared.state === 'kept') {
+    ctx.io.out('tracker: manifest.tracker ya existía y se conservó tal cual');
+  } else {
+    const outcome = await declareTracker(ctx.root, (line) => ctx.io.err(line));
+    if (outcome.state !== 'declared') {
+      const problem = outcome.state === 'invalid' ? `manifest.yaml ${outcome.problem}` : 'manifest.yaml cambió durante el paso';
+      return { name: 'tracker', state: 'fallida', stage: 'tracker-manifest', action: 'ai-hub init', cause: [problem] };
+    }
+    ctx.io.out('tracker: manifest.tracker quedó declarado {kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN} y sync.lock.json sellado; .ai-hub/.env no se tocó');
+  }
+  return projectPending(ctx);
+}
+
+/** `completada` si el proyecto resuelve; si no, `pendiente` con la causa y `ai-hub tracker set-project <ruta>`. */
+export async function projectPending(ctx: CliContext): Promise<IntegrationReport> {
+  const manifest = (await loadManifestContext(ctx.root)).manifest;
+  const descriptor = trackerDescriptor(manifest.tracker?.kind);
+  const resolution = resolveProject(manifest, (await readHarnessEnv(ctx.root)) ?? {}, descriptor);
+  if (resolution.state === 'resolved') {
+    return { name: 'tracker', state: 'completada', stage: null, action: null };
+  }
+  const cause = projectProblem(resolution, descriptor);
+  ctx.io.out(`tracker: ${cause}`);
+  return { name: 'tracker', state: 'pendiente', stage: 'tracker-project', action: SET_PROJECT_ACTION, cause: [cause] };
 }
 
 const GENERATED_IGNORES = [
@@ -1340,7 +1408,9 @@ export async function cmdInit(args: ParsedArgs, initialCtx: CliContext, hooks: I
   }
   if (hooks.afterBase === undefined) {
     // fabrica-verificable §D6: sin terminal, el tracker solo se declara con --declare-tracker; --yes a solas nombra el hueco.
-    const tracker = await isolate('tracker', () => 'tracker-manifest', () => trackerFromFlags(Boolean(args.flags['declare-tracker']), ctx));
+    const tracker = await isolate('tracker', () => 'tracker-manifest', () =>
+      trackerFromFlags(Boolean(args.flags['declare-tracker']), ctx, flagString(args, 'tracker-project')),
+    );
     if (tracker !== null) {
       reports = [tracker, ...reports];
     }

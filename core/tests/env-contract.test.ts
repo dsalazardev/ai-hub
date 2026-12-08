@@ -10,7 +10,7 @@ import { parseArgs } from '../src/cli/args.js';
 import { cmdInit } from '../src/cli/onboarding.js';
 import { offerTrackerStep, runTrackerStep, type AssistantPrompts } from '../src/cli/assistant.js';
 import { parse as parseYaml } from 'yaml';
-import { checkEnvIgnored, checkEnvKeys, checkTrackerToken, type FetchLike } from '../src/env/doctor.js';
+import { checkEnvIgnored, checkEnvKeys, checkTrackerScope, checkTrackerToken, type FetchLike } from '../src/env/doctor.js';
 import { parseDotenv } from '../src/env/dotenv.js';
 import { createBackup } from '../src/backup/snapshots.js';
 import { gitHookScript, FAIL_OPEN_PREFIX } from '../src/cli/githooks.js';
@@ -337,12 +337,16 @@ describe('opt-in tracker step (2.8)', () => {
   });
 
   it('accepting writes only .ai-hub/.env through the masked prompt and never prints it', async () => {
-    const result = await step(['s', 'https://tracker.example.test', SENTINEL]);
+    // tracker-project-path 5.2: el proyecto se responde tras el token y va al manifiesto, nunca a .ai-hub/.env.
+    await initConsumer();
+    const result = await step(['s', 'https://tracker.example.test', SENTINEL, 'grp/demo', '']);
     expect(result.wrote).toBe(true);
     expect(result.asked.some((call) => call.startsWith('password:'))).toBe(true);
     const env = parseDotenv(await fs.readFile(path.join(root, '.ai-hub', '.env'), 'utf8'));
     expect(Object.keys(env).sort()).toEqual(['GITLAB_TOKEN', 'GITLAB_URL']);
     expect(result.out).not.toContain(SENTINEL);
+    const manifest = parseYaml(await fs.readFile(path.join(root, 'manifest.yaml'), 'utf8')) as ProjectManifest;
+    expect(manifest.tracker?.project).toBe('grp/demo');
   });
 
   it('an existing .env is never overwritten', async () => {
@@ -407,7 +411,8 @@ describe('opt-in tracker step (2.8)', () => {
         return { hash: /plan: ([0-9a-f]{64})/.exec(out)?.[1], out };
       };
       const skip = await run(path.join(base, 'skip', 'consumer'), ['']);
-      const accept = await run(path.join(base, 'accept', 'consumer'), ['s', 'https://tracker.example.test', SENTINEL]);
+      // tracker-project-path 5.5: aceptar con proyecto; solo .ai-hub/.env, manifest.yaml y sync.lock.json difieren.
+      const accept = await run(path.join(base, 'accept', 'consumer'), ['s', 'https://tracker.example.test', SENTINEL, 'grp/demo', '']);
       expect(skip.hash).toBeDefined();
       expect(accept.hash).toBe(skip.hash);
       expect(accept.out).not.toContain(SENTINEL);
@@ -420,8 +425,17 @@ describe('opt-in tracker step (2.8)', () => {
       expect(await read('accept', '.gitignore')).toBe(await read('skip', '.gitignore'));
       // Contrato nuevo: completar el paso declara manifest.tracker (y re-sella el lock); el resto del manifiesto no cambia.
       expect(await read('accept', 'manifest.yaml')).toBe(
-        `${await read('skip', 'manifest.yaml')}tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n`,
+        `${await read('skip', 'manifest.yaml')}tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n  project: grp/demo\n`,
       );
+      expect(accept.out).toContain('ai-hub-integration: name=tracker state=completada');
+      const differing: string[] = [];
+      for (const rel of skipTree) {
+        const [a, b] = [await fs.readFile(path.join(base, 'accept', 'consumer', rel)).catch(() => null), await fs.readFile(path.join(base, 'skip', 'consumer', rel)).catch(() => null)];
+        if (a !== null && b !== null && !a.equals(b)) {
+          differing.push(rel);
+        }
+      }
+      expect(differing).toEqual(['manifest.yaml', 'sync.lock.json']);
       const locks = [JSON.parse(await read('accept', 'sync.lock.json')), JSON.parse(await read('skip', 'sync.lock.json'))];
       expect(locks[0].files).toEqual(locks[1].files);
       expect(Object.keys(locks[0].sources)).toEqual(Object.keys(locks[1].sources));
@@ -433,7 +447,8 @@ describe('opt-in tracker step (2.8)', () => {
 
 describe('tracker step declares manifest.tracker and re-seals the lock', () => {
   const TRACKER = { kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN' };
-  const ACCEPT = ['s', 'https://tracker.example.test', SENTINEL];
+  // tracker-project-path 5.2: tras el token llega la pregunta del proyecto; vacío lo deja pendiente.
+  const ACCEPT = ['s', 'https://tracker.example.test', SENTINEL, ''];
 
   /** Asistente completo sobre `dir`: destinos, perfil, scripts, activo, idea vacía, confirmar y el paso del tracker. */
   async function assistant(dir: string, tracker: Array<string | null>, argv: string[] = []): Promise<{ code: number; out: string }> {
@@ -681,6 +696,9 @@ describe('fabrica-verificable 5.3–5.7 — migración de 0.16.0: .env con las c
   const tracker = async (): Promise<unknown> => (parseYaml(await fs.readFile(manifestFile(), 'utf8')) as Record<string, unknown>).tracker;
 
   /** Instalación como la que dejó 0.16.0: paso del tracker completado (`.env` con las dos claves) y sin bloque. */
+  /** tracker-project-path: la ruta heredada en .ai-hub/.env se sigue leyendo; sin proyecto resoluble el paso queda pendiente. */
+  const LEGACY_WITH_PROJECT = `GITLAB_URL=https://tracker.example.test\nGITLAB_TOKEN=${SENTINEL}\nGITLAB_PROJECT_PATH=grp/demo\n`;
+
   async function legacy(env = `GITLAB_URL=https://tracker.example.test\nGITLAB_TOKEN=${SENTINEL}\n`): Promise<void> {
     await initConsumer();
     await fs.writeFile(envFile(), env);
@@ -724,7 +742,7 @@ describe('fabrica-verificable 5.3–5.7 — migración de 0.16.0: .env con las c
   }
 
   it('the assistant offers the declaration, asks for no URL or token, and accepting declares the block and seals the lock', async () => {
-    await legacy();
+    await legacy(LEGACY_WITH_PROJECT);
     const env = await fs.readFile(envFile());
     const result = await step(['s']);
     expect(result.report).toMatchObject({ name: 'tracker', state: 'completada' });
@@ -769,7 +787,7 @@ describe('fabrica-verificable 5.3–5.7 — migración de 0.16.0: .env con las c
   }, 120_000);
 
   it('init --yes --declare-tracker declares the block without touching .env, seals the lock and reports completada', async () => {
-    await legacy();
+    await legacy(LEGACY_WITH_PROJECT);
     const env = await fs.readFile(envFile());
     const result = await cli(['init', '--preset-only', '--yes', '--declare-tracker']);
     expect(result.code, result.out + result.err).toBe(0);
@@ -817,4 +835,196 @@ describe('fabrica-verificable 5.3–5.7 — migración de 0.16.0: .env con las c
     const doctor = await cli(['doctor']);
     expect(doctor.out).toContain(DECLARE);
   }, 120_000);
+});
+
+describe('tracker-project-path 3.1, 3.2 — doctor resuelve el proyecto del tracker', () => {
+  const TRACKER = 'tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n';
+  const KEYS = `GITLAB_URL=https://tracker.example.test\nGITLAB_TOKEN=${SENTINEL}\n`;
+
+  async function declared(env: string, project?: string): Promise<void> {
+    await initConsumer();
+    await fs.appendFile(path.join(root, 'manifest.yaml'), `${TRACKER}${project ? `  project: ${project}\n` : ''}`);
+    await fs.writeFile(path.join(root, '.ai-hub', '.env'), env, 'utf8');
+    // El bloque se añade a mano: se re-sella para que la fila lock no falle por la edición.
+    expect((await cli(['sync'])).code).toBe(0);
+  }
+
+  function row(out: string): string {
+    return out.split('\n').find((line) => line.includes('tracker:project')) ?? '';
+  }
+
+  it('sin proyecto: tracker:project falla con set-project, env:keys pasa y doctor sale 1', async () => {
+    await declared(KEYS);
+    const result = await cli(['doctor']);
+    expect(result.code).toBe(1);
+    expect(row(result.out)).toContain('[FAIL]');
+    expect(row(result.out)).toContain('ai-hub tracker set-project <ruta>');
+    expect(result.out).toMatch(/\[OK\]\s+env:keys/);
+    expect(result.out).not.toMatch(/\[FAIL\]\s+lock/);
+    expect(`${result.out}\n${result.err}`).not.toContain(SENTINEL);
+  });
+
+  it('solo la fuente heredada: pasa, nombra la fuente y sugiere set-project', async () => {
+    await declared(`${KEYS}GITLAB_PROJECT_PATH=grp/demo\n`);
+    const line = row((await cli(['doctor'])).out);
+    expect(line).toContain('[OK]');
+    expect(line).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(line).toContain('ai-hub tracker set-project');
+    expect(line).not.toContain('grp/demo');
+  });
+
+  it('un valor heredado inválido falla con la fuente y la regla, sin el valor', async () => {
+    await declared(`${KEYS}GITLAB_PROJECT_PATH=grupo\n`);
+    const line = row((await cli(['doctor'])).out);
+    expect(line).toContain('[FAIL]');
+    expect(line).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(line).toContain('single_segment');
+    expect(line).not.toMatch(/=grupo|grupo\b(?!\/)/);
+  });
+
+  it('conflicto: falla nombrando las dos fuentes y ningún valor', async () => {
+    await declared(`${KEYS}GITLAB_PROJECT_PATH=grp/other\n`, 'grp/demo');
+    const result = await cli(['doctor']);
+    expect(result.code).toBe(1);
+    const line = row(result.out);
+    expect(line).toContain('manifest.tracker.project');
+    expect(line).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(line).not.toContain('grp/other');
+    expect(line).not.toContain('grp/demo');
+  });
+
+  it('sin bloque tracker: no configurado y sin degradar', async () => {
+    await initConsumer();
+    const result = await cli(['doctor']);
+    expect(row(result.out)).toMatch(/\[OK\]\s+tracker:project: tracker no configurado/);
+  });
+
+  it('--online: el rol se consulta sobre el proyecto resuelto del manifiesto, codificado', async () => {
+    const manifest = { tracker: { kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN', project: 'grp/demo' } } as ProjectManifest;
+    await fs.mkdir(path.join(root, '.ai-hub'), { recursive: true });
+    await fs.writeFile(path.join(root, '.ai-hub', '.env'), KEYS, 'utf8');
+    const calls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      calls.push(url);
+      return { status: 200, json: async () => (url.endsWith('/self') ? { scopes: ['read_api'], user_id: 9 } : { access_level: 20 }) };
+    };
+    const result = await checkTrackerScope(root, manifest, { online: true, fetch });
+    expect(calls).toContain('https://tracker.example.test/api/v4/projects/grp%2Fdemo/members/all/9');
+    expect(result.detail).toContain('rol Reporter');
+  });
+
+  it('--online sin proyecto: dice que el rol no se comprobó, nombra tracker:project y no pide /members/', async () => {
+    const manifest = { tracker: { kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN' } } as ProjectManifest;
+    await fs.mkdir(path.join(root, '.ai-hub'), { recursive: true });
+    await fs.writeFile(path.join(root, '.ai-hub', '.env'), KEYS, 'utf8');
+    const calls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      calls.push(url);
+      return { status: 200, json: async () => ({ scopes: ['read_api'], user_id: 9 }) };
+    };
+    const result = await checkTrackerScope(root, manifest, { online: true, fetch });
+    expect(result.detail).toContain('rol no comprobado: falta la ruta del proyecto (tracker:project)');
+    expect(calls.some((url) => url.includes('/members/'))).toBe(false);
+  });
+});
+
+describe('tracker-project-path 8.1 — env exec exporta el proyecto resuelto (opción B)', () => {
+  const node = process.execPath;
+  const GITLAB = 'tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n';
+  const GITHUB = 'tracker:\n  kind: github\n  urlEnv: GITHUB_API_URL\n  tokenEnv: GITHUB_TOKEN\n';
+  const KEYS = `GITLAB_URL=https://tracker.example.test\nGITLAB_TOKEN=${SENTINEL}\n`;
+
+  /** Manifiesto mínimo: `env exec` solo lee el bloque tracker del documento. */
+  async function manifest(block: string, project?: string): Promise<void> {
+    await fs.writeFile(path.join(root, 'manifest.yaml'), `version: 2\n${block}${project ? `  project: ${project}\n` : ''}`, 'utf8');
+  }
+
+  async function harnessEnv(text: string): Promise<void> {
+    await fs.mkdir(path.join(root, '.ai-hub'), { recursive: true });
+    await fs.writeFile(path.join(root, '.ai-hub', '.env'), text, 'utf8');
+  }
+
+  /** Lo que ve el hijo de `ai-hub env exec`: las variables pedidas, en un archivo (la salida se hereda). */
+  async function childSees(keys: string[]): Promise<{ code: number; seen: Record<string, string | null>; text: string }> {
+    const probe = path.join(root, 'probe.json');
+    const script = `require('fs').writeFileSync(${JSON.stringify(probe)}, JSON.stringify(Object.fromEntries(${JSON.stringify(keys)}.map((k) => [k, process.env[k] ?? null]))))`;
+    const result = await cli(['env', 'exec', '--', node, '-e', script]);
+    const seen = (await exists(probe)) ? (JSON.parse(await fs.readFile(probe, 'utf8')) as Record<string, string | null>) : {};
+    return { code: result.code, seen, text: `${result.out}\n${result.err}` };
+  }
+
+  async function childEnv(base: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    const { harnessChildEnv } = await import('../src/env/exec.js');
+    const prepared = await harnessChildEnv(root, base);
+    if ('error' in prepared) {
+      throw new Error(prepared.error);
+    }
+    return prepared.env;
+  }
+
+  it('el proyecto del manifiesto se exporta codificado, también sin .ai-hub/.env', async () => {
+    await manifest(GITLAB, 'grp/demo');
+    const result = await childSees(['GITLAB_PROJECT_PATH']);
+    expect(result.code).toBe(0);
+    expect(result.seen.GITLAB_PROJECT_PATH).toBe('grp%2Fdemo');
+  });
+
+  it('un valor heredado crudo de .ai-hub/.env se exporta codificado', async () => {
+    await manifest(GITLAB);
+    await harnessEnv(`${KEYS}GITLAB_PROJECT_PATH=grp/demo\n`);
+    const result = await childSees(['GITLAB_PROJECT_PATH', 'GITLAB_URL']);
+    expect(result.code).toBe(0);
+    expect(result.seen).toEqual({ GITLAB_PROJECT_PATH: 'grp%2Fdemo', GITLAB_URL: 'https://tracker.example.test' });
+    expect(result.text).not.toContain(SENTINEL);
+  });
+
+  it('conflicto: exit 2 antes de arrancar el hijo y sin imprimir valores', async () => {
+    await manifest(GITLAB, 'grp/demo');
+    await harnessEnv(`${KEYS}GITLAB_PROJECT_PATH=grp/other\n`);
+    const result = await childSees(['GITLAB_PROJECT_PATH']);
+    expect(result.code).toBe(2);
+    expect(result.seen).toEqual({});
+    expect(result.text).toContain('manifest.tracker.project');
+    expect(result.text).toContain('GITLAB_PROJECT_PATH');
+    expect(result.text).not.toContain('grp/demo');
+    expect(result.text).not.toContain('grp/other');
+    expect(result.text).not.toContain(SENTINEL);
+  });
+
+  it.each([
+    ['falta el proyecto', KEYS],
+    ['valor heredado inválido', `${KEYS}GITLAB_PROJECT_PATH=grupo\n`],
+  ])('%s: el hijo sale 0 con la URL y sin GITLAB_PROJECT_PATH', async (_label, env) => {
+    await manifest(GITLAB);
+    await harnessEnv(env);
+    const result = await childSees(['GITLAB_PROJECT_PATH', 'GITLAB_URL']);
+    expect(result.code).toBe(0);
+    expect(result.seen).toEqual({ GITLAB_PROJECT_PATH: null, GITLAB_URL: 'https://tracker.example.test' });
+  });
+
+  it('un GITLAB_PROJECT_PATH del padre no llega al hijo si no resuelve ningún proyecto', async () => {
+    await manifest(GITLAB);
+    const env = await childEnv({ PATH: process.env.PATH, GITLAB_PROJECT_PATH: 'grp/demo' });
+    expect(Object.keys(env).filter((key) => key.toUpperCase() === 'GITLAB_PROJECT_PATH')).toEqual([]);
+  });
+
+  it('GitHub: un GITHUB_REPOSITORY heredado se sustituye por el del manifiesto o se retira', async () => {
+    await manifest(GITHUB, 'org/repo');
+    expect((await childEnv({ GITHUB_REPOSITORY: 'ci/other' })).GITHUB_REPOSITORY).toBe('org/repo');
+    await manifest(GITHUB);
+    expect('GITHUB_REPOSITORY' in (await childEnv({ GITHUB_REPOSITORY: 'ci/other' }))).toBe(false);
+  });
+
+  it('URL y token heredados se conservan sin .ai-hub/.env', async () => {
+    await manifest(GITLAB, 'grp/demo');
+    const env = await childEnv({ GITLAB_URL: 'https://tracker.example.test', GITLAB_TOKEN: SENTINEL });
+    expect(env).toMatchObject({ GITLAB_URL: 'https://tracker.example.test', GITLAB_TOKEN: SENTINEL, GITLAB_PROJECT_PATH: 'grp%2Fdemo' });
+  });
+
+  it('sin tracker no se ajusta nada: un GITLAB_PROJECT_PATH heredado se conserva', async () => {
+    await fs.writeFile(path.join(root, 'manifest.yaml'), 'version: 2\n', 'utf8');
+    expect((await childEnv({ GITLAB_PROJECT_PATH: 'grp/demo' })).GITLAB_PROJECT_PATH).toBe('grp/demo');
+    await fs.rm(path.join(root, 'manifest.yaml'));
+    expect((await childEnv({ GITLAB_PROJECT_PATH: 'grp/demo' })).GITLAB_PROJECT_PATH).toBe('grp/demo');
+  });
 });

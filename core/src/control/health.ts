@@ -169,6 +169,14 @@ export async function clearNotice(root: string, fingerprint: string): Promise<vo
   }
 }
 
+/** Retira el aviso único si su huella empieza por `prefix` (una familia de causas resuelta); otro aviso queda intacto. */
+export async function clearNoticePrefix(root: string, prefix: string): Promise<void> {
+  const file = path.join(root, ...HEALTH_NOTICE_FILE.split('/'));
+  if ((await fs.readFile(file, 'utf8').catch(() => null))?.trim().startsWith(prefix)) {
+    await fs.rm(file, { force: true });
+  }
+}
+
 /** Recuperación explícita: aparta el estado ilegible (sin borrarlo) y empieza uno nuevo. */
 export async function resetHealth(root: string, now: Date): Promise<string | null> {
   const file = healthPath(root);

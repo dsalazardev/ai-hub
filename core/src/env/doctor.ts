@@ -4,7 +4,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { ProjectManifest } from '../manifest/manifest.js';
 import { HARNESS_ENV_FILE, readHarnessEnv } from './dotenv.js';
-import { trackerDescriptor } from '../control/tracker.js';
+import {
+  legacyProjectSource,
+  MANIFEST_PROJECT_SOURCE,
+  projectProblem,
+  resolveProject,
+  SET_PROJECT_ACTION,
+  trackerDescriptor,
+} from '../control/tracker.js';
 
 export interface EnvCheck {
   id: string;
@@ -63,13 +70,17 @@ export async function checkEnvIgnored(root: string): Promise<EnvCheck> {
     : { id: 'env:ignored', ok: false, detail: `${HARNESS_ENV_FILE} no está ignorado: añade "${HARNESS_ENV_FILE}" a .gitignore` };
 }
 
+/** Las claves por defecto del tracker (GitLab) están en `.ai-hub/.env` aunque `manifest.tracker` no exista. */
+export function defaultTrackerKeysPresent(values: Record<string, string> | null): boolean {
+  return values !== null && ['GITLAB_URL', 'GITLAB_TOKEN'].every((key) => values[key] && values[key] !== 'CHANGEME');
+}
+
 /** `env:keys`: presencia de las claves del tracker declarado; jamás imprime un valor. */
 export async function checkEnvKeys(root: string, manifest: ProjectManifest | null): Promise<EnvCheck> {
   const tracker = manifest?.tracker;
   if (!tracker) {
     // fabrica-verificable §D6: las claves están y el bloque no (instalaciones de 0.16.0); se nombra el hueco sin degradar.
-    const values = await readHarnessEnv(root);
-    if (values !== null && ['GITLAB_URL', 'GITLAB_TOKEN'].every((key) => values[key] && values[key] !== 'CHANGEME')) {
+    if (defaultTrackerKeysPresent(await readHarnessEnv(root))) {
       return {
         id: 'env:keys',
         ok: true,
@@ -84,6 +95,38 @@ export async function checkEnvKeys(root: string, manifest: ProjectManifest | nul
   return missing.length === 0
     ? { id: 'env:keys', ok: true, detail: `claves presentes: ${keys.join(', ')}` }
     : { id: 'env:keys', ok: false, detail: `faltan en ${HARNESS_ENV_FILE}: ${missing.join(', ')}` };
+}
+
+/**
+ * `tracker:project` (tracker-project-path D4): la ruta del proyecto según el resolvedor compartido. Nombra la fuente y,
+ * si falla, la causa y la acción; jamás imprime el valor.
+ */
+export async function checkTrackerProject(root: string, manifest: ProjectManifest | null): Promise<EnvCheck> {
+  const id = 'tracker:project';
+  const tracker = manifest?.tracker;
+  if (!manifest || !tracker) {
+    return { id, ok: true, detail: 'tracker no configurado (manifest.tracker opcional)' };
+  }
+  const descriptor = trackerDescriptor(tracker.kind);
+  const resolution = resolveProject(manifest, (await readHarnessEnv(root)) ?? {}, descriptor);
+  if (resolution.state !== 'resolved') {
+    return { id, ok: false, detail: projectProblem(resolution, descriptor) };
+  }
+  if (resolution.source === 'legacy') {
+    return {
+      id,
+      ok: true,
+      detail: `ruta del proyecto desde ${legacyProjectSource(descriptor)} · fuente heredada; ${SET_PROJECT_ACTION} la mueve al manifiesto`,
+    };
+  }
+  return {
+    id,
+    ok: true,
+    detail:
+      resolution.source === 'both'
+        ? `ruta del proyecto desde ${MANIFEST_PROJECT_SOURCE} (coincide con ${legacyProjectSource(descriptor)})`
+        : `ruta del proyecto desde ${MANIFEST_PROJECT_SOURCE}`,
+  };
 }
 
 function redactIdentity(value: unknown): string {
@@ -179,10 +222,11 @@ export async function checkTrackerScope(root: string, manifest: ProjectManifest 
       warnings.push('el scope write_repository permite hacer push');
     }
     let role: string | null = null;
-    const project = values.GITLAB_PROJECT_PATH;
-    if (project && typeof body.user_id === 'number') {
-      const segment = project.includes('/') ? encodeURIComponent(project) : project;
-      const member = await get(`/projects/${segment}/members/all/${body.user_id}`);
+    const resolution = resolveProject(manifest, values, trackerDescriptor(tracker.kind));
+    if (resolution.state !== 'resolved') {
+      role = 'no comprobado: falta la ruta del proyecto (tracker:project)';
+    } else if (typeof body.user_id === 'number') {
+      const member = await get(`/projects/${resolution.segment}/members/all/${body.user_id}`);
       if (member.status === 200) {
         const level = Number(((await member.json().catch(() => null)) as { access_level?: unknown } | null)?.access_level);
         role = ACCESS_LEVELS[level] ?? `nivel ${level}`;

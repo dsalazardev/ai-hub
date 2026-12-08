@@ -9,7 +9,7 @@ import { loadManifestContext, type ProjectManifest } from '../manifest/manifest.
 import { readHarnessEnv } from '../env/dotenv.js';
 import { flagString } from '../cli/args.js';
 import type { FetchLike } from '../env/doctor.js';
-import { type GitlabTracker, trackerDescriptor, trackerFromHarness, defaultTrackerFetch, type TrackerFetch } from './tracker.js';
+import { type GitlabTracker, projectCause, projectProblem, resolveProject, TrackerConfigError, trackerDescriptor, trackerFromHarness, defaultTrackerFetch, type TrackerFetch } from './tracker.js';
 import type { CliContext, ParsedArgs } from '../cli/types.js';
 
 /**
@@ -234,11 +234,14 @@ async function onlineLabels(root: string, manifest: ProjectManifest, issues: Tic
   const url = env[tracker.urlEnv];
   const token = env[tracker.tokenEnv];
   const descriptor = trackerDescriptor(tracker.kind);
-  const projectKey = descriptor.projectEnvKey;
-  const project = env[projectKey];
-  if (!url || !token || !project) {
-    throw new Error(`--online necesita ${tracker.urlEnv}, ${tracker.tokenEnv} y ${projectKey} en .ai-hub/.env`);
+  if (!url || !token) {
+    throw new TrackerConfigError('missing-keys', `--online necesita ${tracker.urlEnv} y ${tracker.tokenEnv} en .ai-hub/.env`);
   }
+  const resolution = resolveProject(manifest, env, descriptor);
+  if (resolution.state !== 'resolved') {
+    throw new TrackerConfigError(projectCause(resolution.state), `--online: ${projectProblem(resolution, descriptor)}`);
+  }
+  const project = resolution.segment;
   const result: TickIssue[] = [];
   for (const issue of issues) {
     if (issue.iid === undefined) {

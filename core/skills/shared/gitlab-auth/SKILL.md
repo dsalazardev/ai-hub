@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Node (no bash, curl or PowerShell needed) and a GitLab personal access token with the "api" scope.
 metadata:
   author: ai-hub
-  version: "2.0"
+  version: "2.1"
 origin: dsalazardev
 ---
 
@@ -29,16 +29,21 @@ origin: dsalazardev
 |---|---|---|
 | `GITLAB_URL` | sí | Base de la instancia, sin `/api` |
 | `GITLAB_TOKEN` | sí | PAT con scope `api` |
-| `GITLAB_PROJECT_PATH` | sí (workflow) | Path URL-encoded del proyecto (por ejemplo, `group%2Fproject`) |
+| `GITLAB_PROJECT_PATH` | no (lo exporta `env exec`) | Ruta del proyecto, codificada (por ejemplo, `group%2Fproject`). `ai-hub env exec` la exporta desde `manifest.tracker.project` o, en instalaciones anteriores, desde esta variable en `.ai-hub/.env`; no la escribas en tu shell |
 
-Para que `doctor` compruebe la presencia de las claves, declara el tracker en `manifest.yaml`:
+Para que `doctor` compruebe la presencia de las claves, declara el tracker en `manifest.yaml`. La
+ruta del proyecto vive ahí, en claro (la parte de la URL del proyecto después del host, sin `.git`):
 
 ```yaml
 tracker:
   kind: gitlab
   urlEnv: GITLAB_URL
   tokenEnv: GITLAB_TOKEN
+  project: grupo/subgrupo/proyecto
 ```
+
+Para fijarla o corregirla sin repetir el onboarding: `npx ai-hub tracker set-project <ruta> [--verify]`.
+Solo escribe `manifest.tracker.project`; nunca toca `.ai-hub/.env`.
 
 Crear el PAT (lo hace la persona): en GitLab, avatar → Edit profile → Access Tokens
 (`${GITLAB_URL}/-/user_settings/personal_access_tokens`), nombre `ai-hub-agent`, expiración
@@ -88,6 +93,6 @@ manualmente (incluido 2FA/passkey) y solo entonces el agente continúa en esa se
 |---|---|---|
 | 401 en API | Token inválido o caducado | La persona repone el PAT en `.ai-hub/.env` |
 | 403 en API | Scope insuficiente | PAT con scope `api` |
-| 404 en proyecto | Path mal codificado | Codificar el path en `GITLAB_PROJECT_PATH` (por ejemplo, `group%2Fproject`) |
+| 404 en proyecto, o «falta la ruta del proyecto» | Ruta ausente, errónea o en conflicto | `npx ai-hub doctor` (fila `tracker:project`) y `npx ai-hub tracker set-project <ruta> --verify` |
 | Error SSL | Certificado interno | Pedir a la persona el certificado raíz |
 | `env:ignored` en rojo | `.ai-hub/.env` sin ignorar o versionado | Seguir el remedio que imprime `doctor` y rotar el token |

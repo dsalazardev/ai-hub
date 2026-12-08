@@ -97,6 +97,7 @@ npx @dsalazardev/ai-hub-cli install --targets claude
 | `worktrees` / `trunk` | Reaper conservador de worktrees / estado de la rama principal |
 | `memory` / `context` | Ledger y `.planning/context-next.md` (solo taller) |
 | `env` | `env exec -- <cmd>`: ejecuta con `.ai-hub/.env` cargado, sin bash ni PowerShell |
+| `tracker` | `tracker set-project <ruta> [--verify]`: fija `manifest.tracker.project` y re-sella; nunca toca `.ai-hub/.env` |
 | `ci` | `ci gitlab` / `ci devcontainer` (Node + uv + bash): plantillas solo a petición, `--force` |
 | `hooks` | `hooks install --pre-commit|--post-merge`: hooks de git que fallan abiertos |
 | `gate` | Artefactos por feature, WIP, `--seal <hash>` fail-closed y comandos del manifiesto; `--quick` |
@@ -168,8 +169,9 @@ migra solo si su texto coincide. `backlog/pre-prompt.md` es plantilla del motor:
 
 `init` ignora `.ai-hub/.env` y escribe solo `.ai-hub/.env.example` con `CHANGEME`. El `.env` real lo
 crea la persona: a mano o en el último paso del asistente interactivo (saltable con Enter, enmascarado,
-nunca con `--yes`). Ningún agente pide tokens; los comandos que los necesitan van por
-`ai-hub env exec -- <cmd>`.
+nunca con `--yes`). Ese paso escribe solo `GITLAB_URL` y `GITLAB_TOKEN`; la ruta del proyecto que pregunta después
+va a `manifest.tracker.project`. Ningún agente pide tokens; los comandos que los necesitan van por
+`ai-hub env exec -- <cmd>`, que exporta además el proyecto resuelto, codificado.
 
 ## Checks de Spec Kit en `doctor`
 
@@ -218,6 +220,11 @@ propuesta D-65 de `.claude/settings.json`. Para salir:
 **A 0.19.0:** si usas `init --connect-hermes`, añade `--advisor-pending`. El par de poll heredado se retira con
 `ai-hub control unenroll --legacy`.
 
+**A 0.20.0:** la versión mínima compatible sube a 0.20.0. Tu `GITLAB_PROJECT_PATH` en `.ai-hub/.env` sigue
+funcionando; `ai-hub tracker set-project <ruta>` lo pasa al manifiesto. Un `manifest.yaml` con `tracker.project` no
+se lee por debajo de 0.20.0: para volver atrás, quita `tracker.project`, devuelve la ruta a `GITLAB_PROJECT_PATH` en
+`.ai-hub/.env` a mano y ejecuta `ai-hub sync`.
+
 ## Plano de control (hermes-control)
 
 Opcional: sin `manifest.control` nada cambia. El arnés **verifica y redacta** cada decisión; una persona
@@ -226,18 +233,23 @@ Opcional: sin `manifest.control` nada cambia. El arnés **verifica y redacta** c
 
 ```yaml
 # manifest.yaml
-tracker: { kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN }
+tracker: { kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN, project: grupo/subgrupo/proyecto }
 control:
   approvers: ["<id de usuario de Discord>"]   # sin aprobadores no se aplica nada
   ttlHours: 24                               # caducidad de cada decisión
   expire: block                              # block -> ai::blocked (approval_expired) | notify
 ```
 
-`.ai-hub/.env` (nunca versionado) lleva `GITLAB_URL`, `GITLAB_TOKEN` y `GITLAB_PROJECT_PATH`. Cada issue
-de feature lleva en su descripción `ai-hub:feature=<NNN-slug>`.
+`.ai-hub/.env` (nunca versionado) lleva `GITLAB_URL` y `GITLAB_TOKEN`. La ruta del proyecto vive en
+`manifest.tracker.project`, en claro (la parte de la URL después del host, sin `.git`); la fija el paso del tracker
+de `init` o `ai-hub tracker set-project <ruta> [--verify]`, que solo escribe el manifiesto. Una instalación anterior
+con `GITLAB_PROJECT_PATH` en `.ai-hub/.env` se sigue leyendo; si las dos fuentes difieren, todo falla cerrado
+nombrando ambas. `doctor` y `control enroll --check` lo comprueban en la fila `tracker:project`. Cada issue de
+feature lleva en su descripción `ai-hub:feature=<NNN-slug>`.
 
 Con `tracker: { kind: github, urlEnv: GITHUB_API_URL, tokenEnv: GITHUB_TOKEN }` el tablero es GitHub: el `.env`
-lleva esas dos claves y `GITHUB_REPOSITORY` (`propietario/repo`). `tick`, `decide`, `apply`, `expire`, `deliver`
+lleva esas dos claves y el proyecto va en `manifest.tracker.project` (`propietario/repo`; también se lee
+`GITHUB_REPOSITORY` de `.ai-hub/.env`, nunca de la shell). `tick`, `decide`, `apply`, `expire`, `deliver`
 y `doctor --online` usan el adaptador de GitHub (mismos contract tests que GitLab, verificados con un doble HTTP,
 no contra GitHub real); la petición de cambio se nombra `PR #n`. Los PR de una issue salen de los eventos
 `cross-referenced` de su línea de tiempo y el «pipeline verde» de los check runs de la cabeza del PR. La ingesta de
@@ -266,7 +278,8 @@ webhooks (`control ingest`) es de eventos de GitLab por contrato: con GitHub el 
 ### Webhook de GitLab → Discord
 
 `ai-hub control ingest` recibe el payload por stdin desde la ruta de Hermes (sin agente: un script), acepta
-solo eventos de issues y merge requests del proyecto de `GITLAB_PROJECT_PATH`, descarta duplicados por
+solo eventos de issues y merge requests del proyecto de `manifest.tracker.project` (o del `GITLAB_PROJECT_PATH`
+heredado), descarta duplicados por
 contenido y, si una persona movió la etiqueta a mano, anula lo pendiente de esa issue: manda GitLab.
 
 - Habilitación: el bloque `platforms.webhook` (`enabled: true`, `extra.port`) del `config.yaml` del perfil dueño
@@ -470,7 +483,8 @@ visible del bot es el de la aplicación en Discord.
 | `DISCORD_ALLOWED_USERS` | `.env` del perfil de control | la persona (paso 5) |
 | `DISCORD_ALLOWED_CHANNELS` | `.env` del perfil de control | la persona (pasos 4 y 5) |
 | `manifest.control.approvers` | `manifest.yaml` del proyecto (versionado; no es secreto) | la persona |
-| `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_PROJECT_PATH` | `.ai-hub/.env` (ignorado) | la persona |
+| `GITLAB_URL`, `GITLAB_TOKEN` | `.ai-hub/.env` (ignorado) | la persona |
+| `manifest.tracker.project` | `manifest.yaml` del proyecto (versionado; no es secreto) | la persona (paso del tracker o `ai-hub tracker set-project`) |
 
 Las variables de Discord **nunca** van en `.ai-hub/.env`, y las de GitLab nunca en el `.env` del perfil.
 Después: `npx ai-hub control enroll --check`.

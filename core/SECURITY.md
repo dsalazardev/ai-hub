@@ -91,9 +91,11 @@ writes outside the declared mechanisms.
 
 ### Versions and recovery
 
-- Minimum compatible version: 0.18.0 (`core/engine/engine.yaml` › `compatibility.minimum`). Going back to
+- Minimum compatible version: 0.20.0 (`core/engine/engine.yaml` › `compatibility.minimum`). Going back to
   0.12.0–0.17.x is not supported: measured with the published packages, those versions prune v2 runs by name
-  (not recoverable) and reject `tracker.kind: github`. `install` and `upgrade` warn before writing; `doctor` shows
+  (not recoverable) and reject `tracker.kind: github`. 0.18.0 and 0.19.0 reject `manifest.tracker.project`
+  (`additionalProperties: false`); a manifest without it stays readable by them, but going back below 0.20.0 is not
+  supported. Manual rollback: remove `tracker.project`, put the path back in `.ai-hub/.env` by hand, run `ai-hub sync`. `install` and `upgrade` warn before writing; `doctor` shows
   the minimum and the newest state found.
 - Snapshots in `.backups/` exclude `.ai-hub/.env` and `.ai-hub/runs/`. `ai-hub purge` deletes the whole `.ai-hub/`,
   including the durable control state (grants, associations, decisions) and the telemetry; a snapshot does not

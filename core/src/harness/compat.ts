@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { TRACKER_DESCRIPTORS } from '../control/tracker.js';
+import { HARNESS_ENV_FILE } from '../env/dotenv.js';
 import { loadEngine } from '../engine/engine.js';
 import { listRuns, RUN_SCHEMA_VERSION, runVersion } from './runs.js';
 import { danglingIndexEntries, STATE_DIR, STATE_TYPES, StateCorruptError, StateVersionError } from './state-store.js';
@@ -20,7 +22,10 @@ export function compatWarning(minimum: string): string {
   return (
     `aviso: versión mínima compatible ${minimum}. Esta versión escribe telemetría runs v${RUN_SCHEMA_VERSION} y estado en ` +
     `${STATE_DIR}/; volver a un binario anterior a ${minimum} no está soportado: poda esa telemetría por nombre ` +
-    `(no se recupera) y no lee concesiones ni asociaciones. Copia .ai-hub/runs/ a mano antes de volver atrás.`
+    `(no se recupera) y no lee concesiones ni asociaciones. Copia .ai-hub/runs/ a mano antes de volver atrás. ` +
+    `Un manifest.yaml con tracker.project no se lee por debajo de ${minimum}: para volver atrás, quita tracker.project, ` +
+    `devuelve la ruta a ${TRACKER_DESCRIPTORS.gitlab.projectEnvKey} (o ${TRACKER_DESCRIPTORS.github.projectEnvKey}) en ` +
+    `${HARNESS_ENV_FILE} a mano y ejecuta ai-hub sync.`
   );
 }
 

@@ -198,7 +198,8 @@
       "properties": {
         "kind": { "enum": ["gitlab", "github"] },
         "urlEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-        "tokenEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+        "tokenEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "project": { "type": "string", "pattern": "^(?!.*://)[^\\s/](?:[^\\s]*[^\\s/])?$" }
       }
     },
     "runner": {

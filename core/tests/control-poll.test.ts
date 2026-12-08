@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { parseDocument } from 'yaml';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { healthPath, readHealth } from '../src/control/health.js';
+import { clearNoticePrefix, HEALTH_NOTICE_FILE, healthPath, readHealth } from '../src/control/health.js';
 import { runPoll, type PollHost } from '../src/control/poll.js';
 import { setTrackerSleep, type TrackerFetch } from '../src/control/tracker.js';
 import { readRunEvents } from '../src/harness/runs.js';
@@ -245,5 +245,122 @@ describe('circuito con sonda independiente (4.24, R-011)', () => {
     const result = await runPoll(h.root, { now: NOW, trackerFetch: fetch, host: { ...host(), gatewayStarting: async () => true } });
     expect(result).toEqual({ code: 0, lines: [] });
     expect(await readHealth(h.root)).toEqual({ kind: 'absent' });
+  });
+});
+
+describe('aviso único por configuración del tracker (tracker-project-path 2.1, 2.2)', () => {
+  const ENV_FILE = () => path.join(h.root, '.ai-hub', '.env');
+  const NOTICE = () => path.join(h.root, ...HEALTH_NOTICE_FILE.split('/'));
+  const KEYS = `GITLAB_URL=https://gitlab.example.test\nGITLAB_TOKEN=${TOKEN_SENTINEL}\n`;
+
+  async function setEnv(extra = ''): Promise<void> {
+    await fs.writeFile(ENV_FILE(), `${KEYS}${extra}`);
+  }
+
+  async function setManifestProject(project: string | null): Promise<void> {
+    const file = path.join(h.root, 'manifest.yaml');
+    const doc = parseDocument(await fs.readFile(file, 'utf8'));
+    if (project === null) {
+      doc.deleteIn(['tracker', 'project']);
+    } else {
+      doc.setIn(['tracker', 'project'], project);
+    }
+    await fs.writeFile(file, doc.toString());
+  }
+
+  it('tres ejecuciones sin proyecto: un aviso con la acción, después silencio, siempre exit 0 y sin red', async () => {
+    const gitlab = await consumer();
+    await setEnv();
+    const healthBefore = await fs.readFile(healthPath(h.root), 'utf8').catch(() => null);
+    const first = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    expect(first.code).toBe(0);
+    expect(first.lines.join('\n')).toContain('missing-project');
+    expect(first.lines.join('\n')).toContain('ai-hub tracker set-project <ruta>');
+    for (let index = 0; index < 2; index += 1) {
+      expect(await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).toEqual({ code: 0, lines: [] });
+    }
+    expect(gitlab.requests).toEqual([]);
+    expect((await fs.readFile(NOTICE(), 'utf8')).trim()).toBe('tracker-config:missing-project');
+    expect(await fs.readFile(healthPath(h.root), 'utf8').catch(() => null)).toBe(healthBefore);
+    expect(await readRunEvents(h.root, 'control-poll')).toEqual([]);
+  });
+
+  it('un valor heredado inválido: un aviso con la fuente y la regla, después silencio', async () => {
+    const gitlab = await consumer();
+    await setEnv('GITLAB_PROJECT_PATH=grupo\n');
+    const first = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    const text = first.lines.join('\n');
+    expect(first.code).toBe(0);
+    expect(text).toContain('invalid-project');
+    expect(text).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(text).toContain('single_segment');
+    expect(await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).toEqual({ code: 0, lines: [] });
+  });
+
+  it('recuperación: el aviso se borra, el poll calla y un error posterior vuelve a avisar', async () => {
+    const gitlab = await consumer();
+    await setEnv();
+    expect((await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).lines).toHaveLength(1);
+    await setManifestProject('grp/demo');
+    expect(await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).toEqual({ code: 0, lines: [] });
+    await expect(fs.access(NOTICE())).rejects.toThrow();
+    await setManifestProject(null);
+    expect((await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).lines.join('\n')).toContain('missing-project');
+  });
+
+  it('proyecto ausente y después en conflicto: un segundo aviso que nombra las dos fuentes', async () => {
+    const gitlab = await consumer();
+    await setEnv();
+    await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    await setEnv('GITLAB_PROJECT_PATH=grp/other\n');
+    await setManifestProject('grp/demo');
+    const second = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    const text = second.lines.join('\n');
+    expect(text).toContain('conflict');
+    expect(text).toContain('manifest.tracker.project');
+    expect(text).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(text).not.toContain('grp/other');
+  });
+
+  it('sin manifest.tracker y sin la clave del token: un aviso por causa', async () => {
+    const gitlab = await consumer();
+    await fs.writeFile(ENV_FILE(), 'GITLAB_URL=https://gitlab.example.test\nGITLAB_PROJECT_PATH=grp/demo\n');
+    const keys = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    expect(keys.code).toBe(0);
+    expect(keys.lines.join('\n')).toContain('missing-keys');
+    expect(keys.lines.join('\n')).toContain('GITLAB_TOKEN');
+    const file = path.join(h.root, 'manifest.yaml');
+    const doc = parseDocument(await fs.readFile(file, 'utf8'));
+    doc.delete('tracker');
+    await fs.writeFile(file, doc.toString());
+    const none = await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() });
+    expect(none.code).toBe(0);
+    expect(none.lines.join('\n')).toContain('no-tracker');
+    expect(await runPoll(h.root, { now: NOW, trackerFetch: gitlab.fetch, host: host() })).toEqual({ code: 0, lines: [] });
+  });
+
+  it('sin manifest.control y con el tracker incompleto: solo el aviso de control', async () => {
+    await h.consumer({ control: false });
+    await setEnv();
+    const first = await runPoll(h.root, { now: NOW, host: host() });
+    expect(first.lines.join('\n')).toContain('falta manifest.control');
+    expect(first.lines.join('\n')).not.toContain('tracker-config');
+    expect((await fs.readFile(NOTICE(), 'utf8')).trim()).toBe('control-missing');
+  });
+
+  it('clearNoticePrefix deja intacto un aviso de control-missing pendiente', async () => {
+    await consumer();
+    await fs.mkdir(path.dirname(NOTICE()), { recursive: true });
+    await fs.writeFile(NOTICE(), 'control-missing\n');
+    await clearNoticePrefix(h.root, 'tracker-config:');
+    expect((await fs.readFile(NOTICE(), 'utf8')).trim()).toBe('control-missing');
+  });
+
+  it('control tick --online sin proyecto sale 2 nombrando la causa', async () => {
+    await consumer();
+    await setEnv();
+    const result = await h.cli(['control', 'tick', '--dry-run', '--online']);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('ai-hub tracker set-project <ruta>');
   });
 });

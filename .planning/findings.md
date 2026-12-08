@@ -1424,3 +1424,99 @@ Sentinelas: `CLAUDE.md` pide responder `CLAVE-7C1` y `AGENTS.md` `AGENTE-9F2`; l
   - Suma de duraciones: 2251,26 s.
   - `idea-input-pty.test.ts` en el lote 4: 9 aprobadas, con los cuatro casos del nivel 3.
   - Además salen 0 typecheck, build, `manifest:build`, `manifest:check` y `openspec validate --strict` de `named-hermes-profiles` y `pty-prompt-robustness`.
+
+### `GITLAB_PROJECT_PATH` en el onboarding (exploración 2026-12-07, HEAD `ed3422a`)
+
+Origen: la instalación `prueba` (0.19.0, sin git, `manifest.tracker` con `{kind: gitlab, urlEnv, tokenEnv}` y `control.profile: leon-dev`). Según la persona, el cron `leon-dev-poll-prueba` falla con `faltan en .ai-hub/.env: GITLAB_PROJECT_PATH`; ni el `.env` ni Hermes se leyeron.
+
+- **El hueco lo fija el contrato:**
+  - El spec `interactive-onboarding` › «Tracker configuration is an opt-in final step» pide solo «URL and token».
+  - `env-contract.test.ts:344` exige exactamente `['GITLAB_TOKEN','GITLAB_URL']`, y `:90` fija `env.example` con esas dos claves.
+  - `assistant.ts:742` escribe solo esas dos claves y el paso cierra como `completada`.
+- **La guarda del poll no cubre la configuración:**
+  - `poll.ts:106` construye el tracker fuera del `try` que lleva el aviso único y el circuito (`:108-115`, `failure()` en `:171`).
+  - `reportError` sale con 2 cuando el error de configuración contiene «faltan» o «necesita» (`control/cli.ts:84-86`).
+  - Resultado: un aviso en cada ejecución del cron.
+- **Hay dos formatos de ruta:**
+  - Las skills compartidas documentan la forma codificada `group%2Fproject` y la expanden en la shell (`gitlab-auth/SKILL.md:32`, `gitlab-workflow/SKILL.md:22,45`).
+  - El arnés acepta las dos formas: `projectSegment`, `tracker.ts:133-135`.
+- **`tick --online` no codifica** (confirmado por el propietario): `TRACKER_DESCRIPTORS.gitlab.issueUrl` mete la ruta en crudo (`tracker.ts:755`, usado en `tick.ts:237-248`). `env/doctor.ts:183` sí codifica.
+- **Ningún chequeo detecta la falta:**
+  - `env/doctor.ts:82` (`env:keys`) solo mira `urlEnv` y `tokenEnv`.
+  - `env/doctor.ts:182` lee `GITLAB_PROJECT_PATH` con el nombre fijo y, si falta, se salta el rol en silencio.
+  - `control/enroll.ts` no hace ninguna lectura del tracker.
+- **`trackerEnvMissing` usa los nombres por defecto** (`cli/onboarding.ts:677`) y no los de `manifest.tracker`.
+- **No todas las ejecuciones de skills pasan por `env exec`:**
+  - El runner solo inyecta el run id (`runner/execution.ts:46-48`).
+  - Las recetas de `gitlab-workflow` llaman a curl con `$GITLAB_*` expandido en la shell del agente (`SKILL.md:37-60`).
+  - `gitlab-auth/SKILL.md:49-53` dice que `env exec` no expande variables en la línea de comandos.
+  - Si la ruta vive solo en el manifiesto, hay que unificar la invocación de esas recetas.
+- **Restricción de redacción:** la puerta de acoplamiento prohíbe `dolibarr` y `doligestion` en el motor (`agent-guardrails` › «Guards contain no project-specific knowledge»). El ejemplo del prompt tiene que ser genérico.
+- **Escritura del bloque:** `updateManifestBlock(root, key, fn)` admite transformar el bloque previo y devuelve `unchanged` si no hay cambio (`manifest/write.ts:126-139`). `declareTracker` devuelve `kept` ante un bloque existente (`cli/onboarding.ts:656-660`).
+- **Hash del plan:** `planBodyFor` (`cli/onboarding.ts:871-885`) no incluye integraciones ni flags de integración.
+- **Decisión del propietario (2026-12-07):** opción D (`manifest.tracker.project`, con la variable de entorno como compatibilidad) en un único change, `tracker-project-path`. La guarda del poll y los checks van primero. No habrá parche 0.19.x. La reparación de `prueba` es manual y queda fuera del change.
+
+### `tracker-project-path`: revisión del propietario, 8,5/10 (2026-12-07)
+
+- **Puerta 1.1: reglas de ruta de GitLab, verificadas en la documentación oficial (leída en vivo el 2026-12-07):**
+  - https://docs.gitlab.com/user/reserved_names/ › «Rules for usernames, project and group names, and slugs». Los slugs de proyecto y de grupo deben:
+    - empezar y terminar por letra o dígito;
+    - no contener caracteres especiales consecutivos;
+    - no terminar en `.git` ni en `.atom`;
+    - contener solo `a-zA-Z`, `0-9`, `_`, `.` y `-`.
+
+    Regla de segmento que se deriva: `^[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)*$`, más el rechazo de `.git` y `.atom`.
+  - https://docs.gitlab.com/user/group/subgroups/: los grupos se anidan hasta 20 niveles. No se valida la profundidad sin red: una ruta existente ya cumple el límite.
+  - https://docs.gitlab.com/api/projects/: `GET /projects/:id` acepta el id o la ruta codificada y devuelve `path_with_namespace`. https://docs.gitlab.com/api/rest/ › Namespaced paths: `/` se codifica como `%2F`, y un parámetro sin codificar da 404. Tras un cambio de ruta, un GET a la ruta vieja redirige al id; los métodos que no son GET fallan.
+  - **No consta en la documentación:** si la comparación de rutas distingue mayúsculas. Se mantiene la comparación exacta y fail-closed; `--verify` canoniza.
+  - **Reglas de GitHub (`owner/repo`):** no se verificaron. El validador es deliberadamente permisivo (`[A-Za-z0-9_.-]+` por segmento) para no rechazar un repositorio real; la API rechaza lo inválido.
+- **0.19.0 está publicada** (`npm view`: 0.16.0, 0.17.0, 0.18.0, 0.19.0). La siguiente minor es 0.20.0, y `engine.yaml:321` sigue con `minimum: '0.18.0'`.
+- **El aviso único ocupa un solo slot:** `HEALTH_NOTICE_FILE` guarda un fingerprint. `claimCorruptNotice` lo sustituye y `clearNotice` solo lo borra si coincide exactamente (`control/health.ts:154-170`). La limpieza de `tracker-config:*` necesita un borrado por prefijo.
+- **`gitlab-workflow/SKILL.md:119-130` tiene una «Variante PowerShell»** con `$env:GITLAB_*`, también fuera de `env exec`.
+
+## `tracker-project-path`: aprobación con cinco ajustes previos a apply (2026-12-07)
+
+- Variables heredadas: se elige la opción B. Con tracker declarado, `env exec` fija o retira la variable de proyecto del tipo (`projectEnvKey`), venga de `.ai-hub/.env` o del entorno padre; URL y token mantienen la regla base (CI inyecta `GITLAB_TOKEN` por entorno). Sin bloque tracker no se ajusta nada. A se descarta: contradice D1 (el resolver no lee el entorno del proceso) y `doctor`/`enroll --check` no verían esa fuente.
+- Versión: `core/package.json` está en 0.19.0; `release.test.ts:51-54` exige que `fixtures/install-counts.json › package` empiece por la versión del paquete, así que el bump a 0.20.0 arrastra el re-medido del fixture y un bloque de release 0.20.0.
+- Avisos: `compatWarning` sale en `install` (`onboarding.ts:1495`) y en `upgrade` (`maintenance.ts:391`); `compat.test.ts:66,76` ya prueba ambos y se amplía.
+- CI: `.github/workflows/ai-hub.yml` corre `ubuntu-latest` y `windows-latest`; la prueba PowerShell queda tras una puerta con nombre y sin cambiar CI.
+
+### tracker-project-path — aplicación (2026-12-07)
+
+- **Consecuencia observable (no rediseño):** `control enroll --check` exige un tracker con proyecto (hermes-control › Enroll check reports the tracker project) y el paso de control de `init` usa ese check en proceso (CO-08). Resultado: sin tracker configurado, el paso de control queda `pendiente`. `control-onboarding-flow.test.ts` › «el hash del plan no cambia» se adaptó por entrada (las tres corridas configuran el mismo tracker); sus aserciones no cambian. Queda en CHANGELOG › Changed.
+- **Entradas de tests adaptadas, aserciones intactas:**
+  - `env-contract` › paso del tracker: tras el token llega la pregunta del proyecto (null = cancelar). `:344` ahora inicializa el consumidor y responde `grp/demo`; mantiene las dos claves y añade `manifest.tracker.project`. `ACCEPT` del bloque «declares manifest.tracker» añade `''` (proyecto pendiente).
+  - Migración 0.16.0 (`completada`): el `.env` heredado lleva `GITLAB_PROJECT_PATH=grp/demo`, la fuente legacy que se sigue leyendo.
+  - Hash del plan `:371` (5.5): aceptar con proyecto; el diff byte a byte entre skip y accept es exactamente `manifest.yaml` y `sync.lock.json` (más `.ai-hub/.env`, que solo existe en accept).
+  - Filas de `doctor`: el formato real es `[OK]   fila` (relleno); las regex usan `\s+`.
+- **Escaneo del catálogo (8.2):** «referencia a una variable del tracker» = expansión de shell (`$VAR`, `${VAR`, `$env:VAR`) en un bloque de código de un `.md` de `core/skills/shared`. Así conviven las dos frases de D6 (wrappers bash/PowerShell obligatorios y «gitlab-auth keeps its Node example», que lee `process.env` dentro de `env exec -- node`). `skills/shared/harness/references/providers.yaml` (plantilla de integración `GITLAB_API` para proyectos de usuario, no receta del tracker) queda fuera por ser YAML de datos. **Riesgo:** si ese catálogo debe cubrirse, hay que decidirlo en el diseño.
+- **Ejecución de recetas:** Git Bash antepone `/ucrt64/bin` al `PATH`, así que un `curl` falso no gana; las pruebas usan un servidor HTTP local en `127.0.0.1` que registra peticiones (sin red externa). En una primera versión, ya corregida, una receta con proyecto llegó a lanzar `curl` real contra `gitlab.example.test` (no resuelve; sin datos enviados).
+- **Puerta PowerShell:** en este host Windows `powershell` existe y la prueba corrió (no omitida).
+- **Pregunta del proyecto:** con valor por defecto del remoto, Enter lo acepta y `-` lo deja pendiente (sin remoto, vacío = pendiente).
+- **Paquete:** `npm pack --dry-run --json` de 0.20.0 = 2106 entradas (+2: `dist/cli/tracker-project.{js,d.ts}`).
+- **Cifras de instalación (ritual, CLI compilado, copias temporales, `--no-speckit`):** lock 6872 / 66 / 6852 / 6887; 262 skills (269 con `angular-express`); 40 agentes. Idénticas a 0.19.0. Script: `scratchpad/measure/measure.mjs`.
+- **Literales:** `GITLAB_PROJECT_PATH`/`GITHUB_REPOSITORY` solo en los descriptores de `tracker.ts`; `.ai-hub/.env` y `ai-hub tracker set-project <ruta>` en código nuevo vienen de `HARNESS_ENV_FILE` y `SET_PROJECT_ACTION`.
+- **Pendiente:** 10.1 exige además el job de Linux CI (no ejecutable aquí); en Windows/Git Bash pasa (2/2).
+- **Suite completa (10.2), en lotes por memoria:** `vitest run --maxWorkers=1 --shard=i/11` sobre el código final. Lote 1 antes de un apagado del equipo; lotes 2-11 después, sin cambios de código entre medias.
+
+  | Lote | Archivos | Pruebas | Duración |
+  |---|---|---|---|
+  | 1 | 9 ok | 132 ok | 260,40 s |
+  | 2 | 9 ok | 147 ok | 117,86 s |
+  | 3 | 9 ok | 143 ok, 1 omitida | 175,54 s |
+  | 4 (1.ª) | 8 ok, 1 fallido | 160 ok, 1 fallida, 4 omitidas | 253,31 s |
+  | 4 (repetido) | 9 ok | 161 ok, 4 omitidas | 229,08 s |
+  | 5 | 9 ok | 107 ok, 1 omitida | 503,29 s |
+  | 6 | 9 ok | 204 ok, 1 omitida | 289,89 s |
+  | 7 | 9 ok | 157 ok | 293,33 s |
+  | 8 | 9 ok | 145 ok | 124,19 s |
+  | 9 | 8 ok, 1 omitido | 77 ok, 2 omitidas | 67,99 s |
+  | 10 | 9 ok | 90 ok | 153,63 s |
+  | 11 | 6 ok | 142 ok | 43,96 s |
+
+  Total con el lote 4 repetido: 96 archivos, 1515 pruebas en verde, 0 fallos, 9 omitidas (= las 9 previas; la puerta PowerShell corrió). El fallo de la 1.ª pasada del lote 4 fue un timeout de `control-preconditions.test.ts` › «doctor fails control:webhook» (sin aserción fallida); el archivo solo pasa 6/6 en 17 s y el lote repetido pasa entero. No se tocaron timeouts. **Riesgo:** `doctor` añade la fila `tracker:project`; si el timeout se repite bajo carga, medir el coste de `doctor` antes de culpar al host.
+- **Comandos:** typecheck 0, build 0, `manifest:build` 0, `manifest:check` 0, `openspec validate tracker-project-path --strict` → «Change 'tracker-project-path' is valid».
+- **10.1 en Linux (2026-12-07), camino A (CI):** el workflow versionado `.github/workflows/ai-hub.yml` › job `verify` (`ubuntu-latest`, Node 22) corre `npm ci --prefix core`, `ai:build` y `ai:test` (= `vitest run --maxWorkers=1`, suite completa). `tests/tracker-project-e2e.test.ts` cae en el proyecto `unit` (no excluido) con timeout propio de 300 s por caso; su única puerta es `skipIf(bash === null)`, y en Linux usa `/bin/bash`. No hace falta cambiar el workflow. Como el workflow solo corre por push en `main`, por `pull_request` o por `workflow_dispatch`, una rama propia necesita un PR o `gh workflow run ai-hub.yml --ref <rama>`. `ubuntu-latest` trae `pwsh`, así que la puerta PowerShell de 8.2 también debería correr allí.
+  - **Fallo previo en CI, ajeno a este change:** el run 47543014620 (main, `ed3422a`) falla en el paso `Doctor` con `[FAIL] context: contexto desactualizado; ejecuta ai-hub context`; `Test` pasó antes. La evidencia del E2E se lee en el log de `Test` aunque el job termine en rojo.
+  - **WSL:** Ubuntu 26.04.1 (WSL2) sin `node` de Linux; el `npm` del PATH es `/mnt/c/nvm4w/nodejs/npm` (Windows). Camino B no ejecutado: requiere autorización para instalar Node.
+  - **Estado:** 10.1 cerrada con WSL (2026-12-08): Ubuntu 26.04.1 WSL2, Node 22.23.5, copia nativa en `~/ai-hub-wsl`, `npm ci --prefix core`, `npm run ai:build`, `npx vitest run tests/tracker-project-e2e.test.ts` → 2/2 en 50,29 s. Windows Git Bash 2/2. El dueño aceptó WSL como entorno Linux porque no había run de CI; el job Linux de CI sigue sin ejecutarse y el workflow queda como camino de CI para un push futuro.

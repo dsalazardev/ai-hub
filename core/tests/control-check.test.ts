@@ -227,3 +227,81 @@ describe('enroll --yes nombra por qué la identidad queda pendiente', () => {
     expect(await fs.readFile(soulFile(), 'utf8')).toBe('# Identidad propia del operador\n');
   });
 });
+
+describe('tracker-project-path 3.3 — enroll --check incluye el proyecto del tracker', () => {
+  const KEYS = 'GITLAB_URL=https://gitlab.example.test\nGITLAB_TOKEN=glpat-sentinel\n';
+
+  async function setHarnessEnv(text: string): Promise<void> {
+    await fs.writeFile(path.join(h.root, '.ai-hub', '.env'), text);
+  }
+
+  async function editManifest(edit: (text: string) => string): Promise<void> {
+    const file = path.join(h.root, 'manifest.yaml');
+    await fs.writeFile(file, edit(await fs.readFile(file, 'utf8')));
+  }
+
+  it('resuelto: sale 0 y nombra la fuente', async () => {
+    await completeProfile();
+    const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    expect(outcome.code, outcome.lines.join('\n')).toBe(0);
+    expect(outcome.lines.join('\n')).toContain('[OK] tracker:project: ruta del proyecto desde .ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(outcome.ready).toContain('tracker:project');
+  });
+
+  it('sin proyecto: sale 1 con la acción set-project', async () => {
+    await completeProfile();
+    await setHarnessEnv(KEYS);
+    const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    expect(outcome.code).toBe(1);
+    expect(outcome.missing).toEqual(['tracker:project']);
+    expect(outcome.action).toBe('ai-hub tracker set-project <ruta>');
+    expect(outcome.lines.join('\n')).toContain('[FAIL] tracker:project: falta la ruta del proyecto');
+  });
+
+  it('inválido: nombra la fuente y la regla sin el valor', async () => {
+    await completeProfile();
+    await setHarnessEnv(`${KEYS}GITLAB_PROJECT_PATH=grupo\n`);
+    const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    const text = outcome.lines.join('\n');
+    expect(outcome.code).toBe(1);
+    expect(text).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(text).toContain('single_segment');
+    expect(text).not.toContain('GITLAB_PROJECT_PATH=grupo');
+  });
+
+  it('conflicto: nombra las dos fuentes', async () => {
+    await completeProfile();
+    await setHarnessEnv(`${KEYS}GITLAB_PROJECT_PATH=grp/other\n`);
+    await editManifest((text) => text.replace('  tokenEnv: GITLAB_TOKEN\n', '  tokenEnv: GITLAB_TOKEN\n  project: grp/demo\n'));
+    const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    const text = outcome.lines.join('\n');
+    expect(outcome.code).toBe(1);
+    expect(text).toContain('manifest.tracker.project');
+    expect(text).toContain('.ai-hub/.env › GITLAB_PROJECT_PATH');
+    expect(text).not.toContain('grp/other');
+  });
+
+  it('sin bloque tracker: sale 1 con init --yes --declare-tracker si las claves están, ai-hub init si no; doctor no se degrada por ello', async () => {
+    await completeProfile();
+    await editManifest((text) => text.replace('tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n', ''));
+    const withKeys = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    expect(withKeys.code).toBe(1);
+    expect(withKeys.missing).toContain('tracker:project');
+    expect(withKeys.action).toBe('ai-hub init --yes --declare-tracker');
+    await setHarnessEnv('');
+    const withoutKeys = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    expect(withoutKeys.action).toBe('ai-hub init');
+    const doctor = await h.cli(['doctor']);
+    expect(doctor.out).toContain('tracker:project');
+    expect(doctor.out).toMatch(/tracker:project[^\n]*tracker no configurado/);
+  });
+
+  it('solo lectura con el proyecto ausente: el árbol queda idéntico byte a byte', async () => {
+    await completeProfile();
+    await setHarnessEnv(KEYS);
+    const before = [await treeHash(h.root), await treeHash(hermes.home)];
+    const outcome = await runEnroll(h.root, { mode: 'check', host: hermes.host });
+    expect(outcome.code).toBe(1);
+    expect([await treeHash(h.root), await treeHash(hermes.home)]).toEqual(before);
+  });
+});

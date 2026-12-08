@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.20.0 — tracker-project-path (2026-12-07)
+
+### Added
+
+- `manifest.tracker.project`: la ruta del proyecto del tracker vive en el manifiesto, en claro (GitLab
+  `grupo/subgrupo/proyecto` o un id numérico; GitHub `owner/repo`). Un resolvedor único la lee del manifiesto o, en
+  instalaciones anteriores, de `GITLAB_PROJECT_PATH` (o `GITHUB_REPOSITORY`) en `.ai-hub/.env`; con las dos fuentes y
+  valores distintos falla cerrado nombrando ambas, sin imprimir valores.
+- `ai-hub tracker set-project <ruta> [--verify]`: escribe solo `manifest.tracker.project` y re-sella el lock; nunca
+  toca `.ai-hub/.env`. `--verify` consulta el proyecto con el token y guarda la forma canónica; si falla, avisa y
+  guarda lo escrito. Sale 0 escrito o igual y 2 en cualquier rechazo (sin bloque, ruta inválida, conflicto).
+- `init --yes --declare-tracker --tracker-project <ruta>`: declara el tracker con su proyecto sin terminal; sin ruta
+  resoluble la línea `ai-hub-integration` queda `pendiente` con `ai-hub tracker set-project <ruta>`.
+- Paso del tracker de `init`: tras el token pregunta la ruta del proyecto (prellenada desde `git remote get-url origin`
+  si el host coincide, validada con reintento y con verificación opcional). `.ai-hub/.env` sigue con dos claves.
+- Filas `tracker:project` en `doctor` y en `control enroll --check`, de solo lectura y sin red.
+
+### Fixed
+
+- El poll sin un tracker utilizable (sin bloque, sin claves, sin proyecto, proyecto inválido o en conflicto) avisa una
+  sola vez por causa y sale 0; al resolverse, el aviso se borra. Los comandos manuales siguen saliendo 2.
+- `control tick --online --labels-from` codifica la ruta del proyecto (`grp%2Fdemo`); antes una ruta cruda daba 404.
+- Las claves que faltan en `.ai-hub/.env` se juzgan con los nombres declarados (`urlEnv`, `tokenEnv`), no con los de
+  GitLab por defecto.
+- `doctor --online` comprueba el rol sobre el proyecto resuelto y, sin ruta, dice «rol no comprobado» nombrando
+  `tracker:project` en vez de omitirlo.
+
+### Changed
+
+- `ai-hub env exec` exporta el proyecto resuelto, codificado, cuando hay tracker declarado; sin proyecto (o inválido)
+  retira la variable aunque venga de la shell, y ante un conflicto sale 2 sin arrancar el comando.
+- `gitlab-workflow` 2.0: todas las recetas corren bajo `npx ai-hub env exec -- bash -c '…'` o
+  `… -- powershell|pwsh -NoProfile -Command '…'`, y las que usan el proyecto paran antes de la petición nombrando
+  `ai-hub tracker set-project <ruta>`. `gitlab-auth` 2.1 documenta la ruta en el manifiesto.
+- `control enroll --check` exige un tracker con proyecto: el paso de control de `init` queda `pendiente` si el tracker
+  no está configurado (el poll no podría leer el tablero).
+
+### Compatibility
+
+- Versión mínima compatible (VMC): sube a 0.20.0. El suelo de rollback soportado sube para todas las instalaciones,
+  usen o no `tracker.project`.
+- Las instalaciones que guardan `GITLAB_PROJECT_PATH` en `.ai-hub/.env` siguen funcionando sin editar nada; `doctor`
+  sugiere `ai-hub tracker set-project <ruta>`.
+- Un manifiesto sin `tracker.project` sigue siendo legible por 0.18.0 y 0.19.0. Uno con `tracker.project` requiere
+  0.20.0: el esquema de 0.18.0 y 0.19.0 lo rechaza (`additionalProperties: false`).
+- Rollback manual por debajo de 0.20.0: quita `tracker.project` del manifiesto, devuelve la ruta a
+  `GITLAB_PROJECT_PATH` (o `GITHUB_REPOSITORY`) en `.ai-hub/.env` a mano y ejecuta `ai-hub sync`.
+- GitHub `owner/repo` se valida de forma permisiva (dos segmentos de `[A-Za-z0-9_.-]`); las reglas finas de nombres de
+  GitHub no se comprueban.
+
+### Cifras medidas
+
+Re-medidas con el CLI compilado de 0.20.0 en copias temporales (`--no-speckit`), idénticas a 0.19.0:
+
+| Instalación | Entradas de `sync.lock.json` |
+|---|---|
+| `init --yes` (`generic-ts`, full) | 6.872 |
+| `init --yes --preset-only` | 66 |
+| `init --yes --exclude rule:skill-quality` | 6.852 |
+| `init --yes --preset angular-express` | 6.887 |
+
+262 skills de proyecto + 17 comandos Spec Kit, 40 agentes y 5 destinos.
+
+### Empaquetado
+
+- `npm pack --dry-run` de 0.20.0: **2106 entradas** (+2: `cli/tracker-project` × 2 en `dist`).
+
 ## 0.19.0 — named-hermes-profiles (2026-12-04)
 
 ### Added

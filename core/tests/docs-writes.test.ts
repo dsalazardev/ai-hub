@@ -27,7 +27,7 @@ describe('documentación de escrituras, custodia y recuperación (3.21)', () => 
       'capture_quota_full',
       'ai-hub captures release',
       'never reported as protected',
-      '0.18.0',
+      '0.20.0',
       'is not supported',
       '`ai-hub purge` deletes the whole `.ai-hub/`',
       'durable control state',
@@ -41,7 +41,7 @@ describe('documentación de escrituras, custodia y recuperación (3.21)', () => 
   it('AGENTS.md §9 resume la política y remite a SECURITY.md; el CHANGELOG lleva la matriz de versiones', async () => {
     const agents = await read('AGENTS.md');
     const nine = agents.slice(agents.indexOf('## 9.'), agents.indexOf('## 10.'));
-    for (const fact of ['core/src/writes/targets.ts', 'D-65', 'external_write_detected', '0.18.0', '`ai-hub purge`', 'Writes, custody and recovery']) {
+    for (const fact of ['core/src/writes/targets.ts', 'D-65', 'external_write_detected', '0.20.0', '`ai-hub purge`', 'Writes, custody and recovery']) {
       expect(nine, fact).toContain(fact);
     }
     const changelog = await read('CHANGELOG.md');
@@ -73,5 +73,21 @@ describe('C-324-2 — actualizar de 0.17.0 a 0.18.0 deja doctor en 1 hasta aplic
     for (const fact of facts) {
       expect(section, fact).toContain(fact);
     }
+  });
+});
+
+describe('tracker-project-path 9.1 — README: el proyecto vive en el manifiesto', () => {
+  it('fija las filas del .env, el proyecto en manifest.tracker.project, la fuente heredada, set-project y el mínimo', async () => {
+    const readme = await read('core/README.md');
+    expect(readme).toContain('`.ai-hub/.env` (nunca versionado) lleva `GITLAB_URL` y `GITLAB_TOKEN`.');
+    expect(readme).toContain('| `GITLAB_URL`, `GITLAB_TOKEN` | `.ai-hub/.env` (ignorado) | la persona |');
+    expect(readme).toContain('| `manifest.tracker.project` | `manifest.yaml` del proyecto (versionado; no es secreto) |');
+    expect(readme).toContain('| `tracker` | `tracker set-project <ruta> [--verify]`');
+    expect(readme).not.toContain('| `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_PROJECT_PATH` |');
+    expect(readme).toMatch(/`GITLAB_PROJECT_PATH` en `\.ai-hub\/\.env` se sigue leyendo/);
+    const update = readme.slice(readme.indexOf('## Actualización'), readme.indexOf('\n## ', readme.indexOf('## Actualización') + 1));
+    expect(update).toContain('**A 0.20.0:** la versión mínima compatible sube a 0.20.0.');
+    const example = await read('core/engine/templates/env.example');
+    expect(example).toContain('manifest.tracker.project');
   });
 });

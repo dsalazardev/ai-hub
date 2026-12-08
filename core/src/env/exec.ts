@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { CliContext, ParsedArgs } from '../cli/types.js';
 import { readHarnessEnv } from './dotenv.js';
+import { projectProblem, resolveProject, trackerDescriptor, type TrackerKind } from '../control/tracker.js';
+import { readManifestDocument } from '../manifest/write.js';
 
 const USAGE = 'Uso: ai-hub env exec -- <comando> [argumentos…]';
 
@@ -43,13 +45,63 @@ export interface EnvExecResult {
   error?: string;
 }
 
+/** `manifest.tracker` tal como está escrito, o `null`: un manifiesto ausente o ilegible no ajusta nada. */
+async function declaredTracker(root: string): Promise<{ kind: TrackerKind; project?: string } | null> {
+  const loaded = await readManifestDocument(root);
+  if ('state' in loaded) {
+    return null;
+  }
+  const tracker = (loaded.doc.toJS() as { tracker?: { kind?: unknown; project?: unknown } } | null)?.tracker;
+  if (typeof tracker !== 'object' || tracker === null || (tracker.kind !== 'gitlab' && tracker.kind !== 'github')) {
+    return null;
+  }
+  return { kind: tracker.kind, ...(typeof tracker.project === 'string' ? { project: tracker.project } : {}) };
+}
+
 /**
- * Ejecuta `command args` con `.ai-hub/.env` cargado en el entorno del hijo cuando existe.
- * La salida del hijo se hereda; la CLI no imprime jamás un valor cargado.
+ * Entorno del hijo (dev-cli › Commands run with the harness environment; env exec adds the resolved tracker project):
+ * el actual más `.ai-hub/.env`. Con un tracker declarado, la variable de proyecto de su tipo es del resolvedor (opción
+ * B de D6): se fija al proyecto resuelto, codificado, o se retira —venga del archivo o del entorno padre— si falta o no
+ * es válido. Un conflicto devuelve el error (exit 2) sin valores. Sin tracker no se ajusta nada.
+ */
+export async function harnessChildEnv(
+  root: string,
+  base: NodeJS.ProcessEnv = process.env,
+): Promise<{ env: NodeJS.ProcessEnv } | { error: string }> {
+  const fileEnv = (await readHarnessEnv(root)) ?? {};
+  const env: NodeJS.ProcessEnv = { ...base, ...fileEnv };
+  const tracker = await declaredTracker(root);
+  if (tracker === null) {
+    return { env };
+  }
+  const descriptor = trackerDescriptor(tracker.kind);
+  const resolution = resolveProject({ tracker: { ...tracker, urlEnv: '', tokenEnv: '' } }, fileEnv, descriptor);
+  if (resolution.state === 'conflict') {
+    return { error: `env exec: ${projectProblem(resolution, descriptor)}; el comando no se ejecutó` };
+  }
+  const key = descriptor.projectEnvKey;
+  // Windows no distingue mayúsculas en los nombres de variable: se retira cualquier grafía heredada.
+  for (const name of Object.keys(env)) {
+    if (name === key || (process.platform === 'win32' && name.toUpperCase() === key)) {
+      delete env[name];
+    }
+  }
+  if (resolution.state === 'resolved') {
+    env[key] = resolution.segment;
+  }
+  return { env };
+}
+
+/**
+ * Ejecuta `command args` con `.ai-hub/.env` cargado en el entorno del hijo cuando existe, ajustado por el proyecto del
+ * tracker. La salida del hijo se hereda; la CLI no imprime jamás un valor cargado.
  */
 export async function execWithHarnessEnv(root: string, command: string, args: string[]): Promise<EnvExecResult> {
-  const fileEnv = (await readHarnessEnv(root)) ?? {};
-  const env = { ...process.env, ...fileEnv };
+  const prepared = await harnessChildEnv(root);
+  if ('error' in prepared) {
+    return { code: 2, error: prepared.error };
+  }
+  const env = prepared.env;
   const resolved = resolveExecutable(command, process.platform, env);
   const viaCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved);
   return new Promise((resolve) => {

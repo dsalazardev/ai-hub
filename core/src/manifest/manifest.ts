@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ajv } from 'ajv';
 import { profileNameProblem, profiles } from '../control/profiles.js';
+import { PROJECT_RULE_MESSAGES, validateProject } from '../control/tracker.js';
 import { parse } from 'yaml';
 import { ENGINE_COUNTS, ENGINE_SKILLS_DIR, loadEngine, type EngineManifest } from '../engine/engine.js';
 import { frontmatterString, splitFrontmatter } from '../frontmatter.js';
@@ -54,8 +55,8 @@ export interface ProjectManifest {
   catalog?: { version: string; hash: string };
   mcp?: { source: string };
   speckit?: ProjectSpeckit;
-  /** Tracker opcional (PD-1): solo nombres de variables, jamás valores. */
-  tracker?: { kind: 'gitlab' | 'github'; urlEnv: string; tokenEnv: string };
+  /** Tracker opcional (PD-1): nombres de variables y la ruta del proyecto (no secreta), jamás credenciales. */
+  tracker?: { kind: 'gitlab' | 'github'; urlEnv: string; tokenEnv: string; project?: string };
   /** Runner de harnesses (R-092): orden de prioridad y límite de tiempo; por defecto claude, codex, opencode. */
   runner?: { order?: Array<'claude' | 'codex' | 'opencode'>; timeoutMinutes?: number };
   /** Plano de control (hermes-control): aprobadores de Discord, TTL y política de expiración. */
@@ -187,6 +188,20 @@ export async function loadManifestContext(
   return validateManifestData(await readManifestFile(root), root, options);
 }
 
+/** `tracker.project` con su regla (D2), o null si no hay proyecto que validar. */
+function trackerProjectError(data: unknown): string | null {
+  const tracker = typeof data === 'object' && data !== null ? (data as { tracker?: unknown }).tracker : undefined;
+  if (typeof tracker !== 'object' || tracker === null) {
+    return null;
+  }
+  const { kind, project } = tracker as { kind?: unknown; project?: unknown };
+  if ((kind !== 'gitlab' && kind !== 'github') || typeof project !== 'string') {
+    return null;
+  }
+  const result = validateProject(kind, project);
+  return result.ok ? null : `tracker.project: ${result.rule} (${PROJECT_RULE_MESSAGES[result.rule]})`;
+}
+
 export async function validateManifestData(
   data: unknown,
   root: string = process.cwd(),
@@ -203,6 +218,11 @@ export async function validateManifestData(
     if (speckitErrors.length > 0) {
       throw new ManifestError(speckitErrors);
     }
+  }
+  // tracker-project-path D2: las reglas por tipo de tracker se explican antes del schema, que solo diría "must match pattern".
+  const projectError = trackerProjectError(data);
+  if (projectError !== null) {
+    throw new ManifestError([projectError]);
   }
   const validate = await validator();
   if (!validate(data)) {

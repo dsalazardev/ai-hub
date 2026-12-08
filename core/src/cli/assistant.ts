@@ -15,7 +15,9 @@ import { DEFAULT_SPECKIT_SCRIPTS, effectiveSpeckit } from '../speckit/settings.j
 import { probeEnvironment, probeShell, speckitPreflight, type SpeckitEnvironment } from '../speckit/commands.js';
 // Ciclo intencional con onboarding.ts (D2): ambos módulos se usan sólo a nivel de
 // función, nunca a nivel de módulo, así que los live bindings de ESM lo resuelven.
-import { cliVersion, cmdInit, declareTracker, destinationLine, inspectManifestTracker, trackerEnvMissing, prepareInit, printInitPlan, type PreparedInit } from './onboarding.js';
+import { cliVersion, cmdInit, declareTracker, destinationLine, inspectManifestTracker, projectPending, trackerEnvMissing, prepareInit, printInitPlan, type PreparedInit } from './onboarding.js';
+import { askProject, PROJECT_VERIFY_OFFER, remoteDefault, setTrackerProject } from './tracker-project.js';
+import { MANIFEST_PROJECT_SOURCE, resolveProject, SET_PROJECT_ACTION, trackerDescriptor } from '../control/tracker.js';
 import { PRE_PROMPT, PRE_PROMPT_HISTORY } from './preprompt.js';
 import {
   IdeaInputError,
@@ -27,7 +29,8 @@ import {
   type IdeaOutcome,
 } from './idea.js';
 import { refreshTemplateFile } from '../presets/materialize.js';
-import { HARNESS_ENV_FILE, formatDotenv } from '../env/dotenv.js';
+import { HARNESS_ENV_FILE, formatDotenv, readHarnessEnv } from '../env/dotenv.js';
+import { loadManifestContext } from '../manifest/manifest.js';
 
 /** Opción de un prompt del asistente. */
 export interface PromptOption {
@@ -702,7 +705,7 @@ export async function runTrackerStep(prompts: AssistantPrompts, ctx: CliContext)
       return { name: 'tracker', state: 'fallida', stage: 'tracker-manifest', action: 'ai-hub init', cause: [`manifest.yaml ${migrated.problem}`] };
     }
     ctx.io.out('tracker: manifest.tracker quedó declarado {kind: gitlab, urlEnv: GITLAB_URL, tokenEnv: GITLAB_TOKEN} y sync.lock.json sellado; .ai-hub/.env no se tocó. Comprueba con ai-hub doctor --online');
-    return { name: 'tracker', state: 'completada', stage: null, action: null };
+    return completeProject(prompts, ctx);
   }
   const reply = await prompts.text(
     '¿Quieres configurar tu tracker de GitLab ahora? (opcional: escribe "s" para configurarlo; vacío = saltar)',
@@ -713,6 +716,11 @@ export async function runTrackerStep(prompts: AssistantPrompts, ctx: CliContext)
   }
   const envFile = path.join(ctx.root, HARNESS_ENV_FILE);
   if (await fs.access(envFile).then(() => true, () => false)) {
+    // tracker-project-path 5.4: con URL y token ya presentes y el tracker declarado, solo falta el proyecto.
+    const keysMissing = await trackerEnvMissing(ctx.root);
+    if (keysMissing !== null && keysMissing.length === 0 && (await inspectManifestTracker(ctx.root)).state === 'kept') {
+      return completeProject(prompts, ctx);
+    }
     ctx.io.out('tracker: .ai-hub/.env ya existe; edítalo a mano (no se sobrescribe)');
     return { name: 'tracker', state: 'pendiente', stage: 'tracker-env', action: 'ai-hub doctor --online', ready: ['.ai-hub/.env (existente)'] };
   }
@@ -732,6 +740,21 @@ export async function runTrackerStep(prompts: AssistantPrompts, ctx: CliContext)
     ctx.io.out('tracker: paso saltado; no se escribió nada');
     return TRACKER_SKIPPED;
   }
+  // tracker-project-path D5: la ruta del proyecto va al manifiesto, nunca a .ai-hub/.env.
+  const project = await askProject((message) => prompts.text(message), (line) => ctx.io.out(line), remoteDefault(ctx.root, url));
+  if (project === null) {
+    ctx.io.out('tracker: paso saltado; no se escribió nada');
+    return TRACKER_SKIPPED;
+  }
+  let verify = false;
+  if (project !== '') {
+    const offer = await prompts.text(PROJECT_VERIFY_OFFER);
+    if (offer === null) {
+      ctx.io.out('tracker: paso saltado; no se escribió nada');
+      return TRACKER_SKIPPED;
+    }
+    verify = /^(s|si|sí|y|yes)$/i.test(offer.trim());
+  }
   // D-65 (R-117): la credencial solo se escribe detrás de un ignorado verificado; si no, nada.
   const gate = await credentialGate(ctx.root, '.ai-hub/.env');
   if (!gate.ok) {
@@ -744,7 +767,20 @@ export async function runTrackerStep(prompts: AssistantPrompts, ctx: CliContext)
     mode: 0o600,
     flag: 'wx',
   });
-  // La persona completó el paso: el arnés declara el tracker (solo nombres de variables) y re-sella el lock.
+  // La persona completó el paso: el arnés declara el tracker (nombres de variables y proyecto) y re-sella el lock.
+  if (project !== '') {
+    const result = await setTrackerProject(ctx.root, project, { declare: true, verify, notify: (line) => ctx.io.err(line) });
+    if (result.state === 'written' || result.state === 'unchanged') {
+      if (result.warning) {
+        ctx.io.err(`tracker: ${result.warning}`);
+      }
+      ctx.io.out(`tracker: .ai-hub/.env escrito (ignorado por git) con URL y token; ${MANIFEST_PROJECT_SOURCE} = ${result.raw} y sync.lock.json re-sellado. Comprueba con ai-hub doctor --online`);
+      return { name: 'tracker', state: 'completada', stage: null, action: null };
+    }
+    const cause = result.state === 'conflict' ? result.message : result.state === 'manifest' ? result.problem : result.state === 'invalid' ? result.rule : 'manifest.yaml no declara el tracker';
+    ctx.io.err(`tracker: .ai-hub/.env escrito, pero el proyecto no se guardó: ${cause}`);
+    return { name: 'tracker', state: 'pendiente', stage: 'tracker-project', action: SET_PROJECT_ACTION, cause: [cause] };
+  }
   const outcome = await declareTracker(ctx.root, (line) => ctx.io.err(line));
   if (outcome.state === 'invalid') {
     ctx.io.err(`tracker: .ai-hub/.env escrito, pero manifest.yaml ${outcome.problem}; corrígelo y declara manifest.tracker`);
@@ -757,5 +793,39 @@ export async function runTrackerStep(prompts: AssistantPrompts, ctx: CliContext)
         ? 'manifest.tracker ya existía y se conservó tal cual'
         : 'no hay manifest.yaml: manifest.tracker se declarará al instalar con ai-hub init';
   ctx.io.out(`tracker: .ai-hub/.env escrito (ignorado por git); ${note}. Comprueba con ai-hub doctor --online`);
-  return { name: 'tracker', state: 'completada', stage: null, action: null };
+  return projectPending(ctx);
+}
+
+/**
+ * tracker-project-path 5.4: el tracker ya está declarado y `.ai-hub/.env` tiene URL y token; si el proyecto no
+ * resuelve, se ofrece solo su pregunta y se escribe solo el manifiesto (`.ai-hub/.env` queda byte a byte).
+ */
+async function completeProject(prompts: AssistantPrompts, ctx: CliContext): Promise<IntegrationReport> {
+  const manifest = (await loadManifestContext(ctx.root)).manifest;
+  const tracker = manifest.tracker;
+  const env = (await readHarnessEnv(ctx.root)) ?? {};
+  if (!tracker || resolveProject(manifest, env, trackerDescriptor(tracker.kind)).state === 'resolved') {
+    return projectPending(ctx);
+  }
+  const project = await askProject(
+    (message) => prompts.text(message),
+    (line) => ctx.io.out(line),
+    remoteDefault(ctx.root, env[tracker.urlEnv] ?? '', tracker.kind),
+    tracker.kind,
+  );
+  const offer = project ? await prompts.text(PROJECT_VERIFY_OFFER) : null;
+  if (!project || offer === null) {
+    return projectPending(ctx);
+  }
+  const result = await setTrackerProject(ctx.root, project, { verify: /^(s|si|sí|y|yes)$/i.test(offer.trim()), notify: (line) => ctx.io.err(line) });
+  if (result.state === 'written' || result.state === 'unchanged') {
+    if (result.warning) {
+      ctx.io.err(`tracker: ${result.warning}`);
+    }
+    ctx.io.out(`tracker: ${MANIFEST_PROJECT_SOURCE} = ${result.raw} y sync.lock.json re-sellado; .ai-hub/.env no se tocó`);
+    return { name: 'tracker', state: 'completada', stage: null, action: null };
+  }
+  const cause = result.state === 'conflict' ? result.message : result.state === 'manifest' ? result.problem : result.state === 'invalid' ? result.rule : 'manifest.yaml no declara el tracker';
+  ctx.io.err(`tracker: el proyecto no se guardó: ${cause}`);
+  return { name: 'tracker', state: 'pendiente', stage: 'tracker-project', action: SET_PROJECT_ACTION, cause: [cause] };
 }

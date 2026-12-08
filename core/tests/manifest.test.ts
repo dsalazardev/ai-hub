@@ -228,6 +228,44 @@ describe('project manifest v2', () => {
     });
   });
 
+  describe('tracker-project-path 4.1 — tracker.project', () => {
+    /** Errores de validación relativos al tracker (el manifiesto del repo arrastra otros ajenos a esta prueba). */
+    const trackerErrors = async (tracker: Record<string, unknown>): Promise<string[]> => {
+      const manifest = JSON.parse(JSON.stringify(await loadManifest(REPO_ROOT))) as ProjectManifest & Record<string, unknown>;
+      manifest.tracker = tracker as ProjectManifest['tracker'];
+      try {
+        await validateManifestData(manifest);
+        return [];
+      } catch (error) {
+        return ((error as { errors?: string[] }).errors ?? [String(error)]).filter((line) => /tracker/.test(line));
+      }
+    };
+    const BLOCK = { kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN' };
+
+    it('acepta un proyecto válido, con subgrupos', async () => {
+      expect(await trackerErrors({ ...BLOCK, project: 'grupo/sub.grupo/proyecto_v2' })).toEqual([]);
+    });
+
+    it('rechaza /grupo/proyecto.git nombrando tracker.project y la regla', async () => {
+      const errors = (await trackerErrors({ ...BLOCK, project: '/grupo/proyecto.git' })).join(' ');
+      expect(errors).toContain('tracker.project');
+      expect(errors).toContain('leading_or_trailing_slash');
+    });
+
+    it('aplica la regla del kind: GitHub exige owner/repo', async () => {
+      expect(await trackerErrors({ kind: 'github', urlEnv: 'GITHUB_API_URL', tokenEnv: 'GITHUB_TOKEN', project: 'org/repo' })).toEqual([]);
+      expect((await trackerErrors({ kind: 'github', urlEnv: 'GITHUB_API_URL', tokenEnv: 'GITHUB_TOKEN', project: 'org/team/repo' })).join(' ')).toContain('owner_repo');
+    });
+
+    it('un bloque sin proyecto sigue siendo válido', async () => {
+      expect(await trackerErrors(BLOCK)).toEqual([]);
+    });
+
+    it('tracker.extra sigue rechazado', async () => {
+      expect((await trackerErrors({ ...BLOCK, extra: 'x' })).join(' ')).toMatch(/tracker/);
+    });
+  });
+
   it('generates a stable inventory with engine and project counts', async () => {
     const context = await loadManifestContext(REPO_ROOT);
     const inventory = buildInventory(context.manifest, context.engine);

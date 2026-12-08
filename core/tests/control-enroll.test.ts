@@ -243,6 +243,13 @@ describe('fase 4 — control enroll (4.2, 4.3)', () => {
     // webhook-operativo: seis etapas, la plataforma, la ruta y la escucha verificada por GET /health.
     expect(second.lines.filter((line) => line.startsWith('[presente]'))).toHaveLength(9);
   });
+
+  it('--yes crea el cron aunque falte la ruta del proyecto (tracker-project-path 3.3)', async () => {
+    await fs.writeFile(path.join(h.root, '.ai-hub', '.env'), 'GITLAB_URL=https://gitlab.example.test\nGITLAB_TOKEN=glpat-sentinel\n');
+    const outcome = await runEnroll(h.root, { mode: 'yes', hermes: hermesBin, host });
+    expect(outcome.code, outcome.lines.join('\n')).toBe(0);
+    expect(creating(state.calls).map((args) => args.slice(0, 5).join(' '))).toContain(`-p ${PROFILE} cron create every 15m`);
+  });
 });
 
 describe('fase 4 — perfil y credenciales de Discord (4.7, 4.8)', () => {

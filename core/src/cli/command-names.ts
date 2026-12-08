@@ -24,6 +24,7 @@ export const CLI_COMMAND_NAMES: readonly string[] = [
   'memory',
   'context',
   'env',
+  'tracker',
   'ci',
   'hooks',
   'gate',

@@ -30,6 +30,7 @@ import {
 import { cmdInit, cmdInstall, cmdRepair } from './onboarding.js';
 import { cmdTrunk } from './trunk.js';
 import { cmdEnv } from '../env/exec.js';
+import { cmdTracker } from './tracker-project.js';
 import { cmdCi } from '../ci/templates.js';
 import { cmdHooks } from './githooks.js';
 import { cmdWorktrees } from './worktrees.js';
@@ -162,6 +163,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   memory: { summary: 'Escribe, lista y reanuda el ledger de .planning', handler: cmdMemory },
   context: { summary: 'Regenera .planning/context-next.md', handler: cmdContext },
   env: { summary: 'Ejecuta un comando con .ai-hub/.env cargado (env exec -- <cmd>)', handler: cmdEnv },
+  tracker: { summary: 'tracker set-project <ruta> [--verify]: fija manifest.tracker.project sin repetir el onboarding', handler: (args, ctx) => cmdTracker(args, ctx) },
   ci: { summary: 'Escribe una plantilla a petición (ci gitlab|devcontainer)', handler: cmdCi },
   hooks: { summary: 'Instala hooks de git que fallan abiertos', handler: cmdHooks },
   gate: { summary: 'Verifica artefactos, WIP, sello y comandos del manifiesto', handler: cmdGate },

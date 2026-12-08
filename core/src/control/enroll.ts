@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import { replaceManagedScript, scriptState } from './scripts.js';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { parseDotenv } from '../env/dotenv.js';
+import { parseDotenv, readHarnessEnv } from '../env/dotenv.js';
+import { checkTrackerProject, defaultTrackerKeysPresent } from '../env/doctor.js';
+import { SET_PROJECT_ACTION } from './tracker.js';
 import { readTemplate } from '../harness/local.js';
 import { loadManifestContext } from '../manifest/manifest.js';
 import { ControlConfigError, requireSettings } from './decide.js';
@@ -19,7 +21,7 @@ import { listed, ownerLine, resolveListener } from './listener.js';
 import { DEFAULT_WEBHOOK_PORT, WEBHOOK_WAIT_ENV, probeWebhook, waitForWebhook, webhookWaitCap } from './webhook-config.js';
 import { ensureSoulIdentity, inspectSoulIdentity, setAsideSoulAction, soulNeedsSetAside } from './identity.js';
 import { redactedCause } from './redact.js';
-import { ENROLL_ACTION, RETAKE_ACTION, RETAKE_PROVIDE } from '../cli/integrations.js';
+import { DECLARE_TRACKER_ACTION, ENROLL_ACTION, RETAKE_ACTION, RETAKE_PROVIDE } from '../cli/integrations.js';
 import type { RunResult } from '../speckit/runner.js';
 import { findingLine, scanPollScripts } from './orphans.js';
 import { DEFAULT_CONTROL_PROFILE, LEGACY_HOST_NAMES, profiles, projectHostNames, type ProjectHostNames } from './profiles.js';
@@ -481,6 +483,21 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     }
     if (gatewayState === 'running') {
       lines.push(ownerLine(view));
+    }
+
+    // tracker-project-path D4: el poll necesita un tracker con proyecto; se lee el manifiesto y .ai-hub/.env, sin red.
+    if (!manifest.tracker) {
+      const keys = defaultTrackerKeysPresent(await readHarnessEnv(root));
+      add(
+        'tracker:project',
+        'fail',
+        'tracker:project: falta manifest.tracker; el poll no puede leer el tablero',
+        'tracker',
+        keys ? DECLARE_TRACKER_ACTION : 'ai-hub init',
+      );
+    } else {
+      const project = await checkTrackerProject(root, manifest);
+      add('tracker:project', project.ok ? 'ok' : 'fail', `tracker:project: ${project.detail}`, 'tracker', SET_PROJECT_ACTION);
     }
 
     for (const row of rows) {

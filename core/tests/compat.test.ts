@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { Ajv } from 'ajv';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,6 +71,9 @@ describe('versión mínima compatible (3.26)', () => {
     const before = treeFingerprint(root);
     const result = await cliWatchingWarning(['upgrade', '--preset-only']);
     expect(result.out).toContain(compatWarning(MINIMUM));
+    // tracker-project-path 4.4: el aviso nombra el mínimo 0.20.0, tracker.project y la vuelta atrás manual.
+    expect(result.out).toContain('versión mínima compatible 0.20.0');
+    expect(result.out).toContain('tracker.project no se lee por debajo de 0.20.0');
     expect(result.atWarning).toEqual(before);
     expect(treeFingerprint(root)).not.toEqual(before);
   });
@@ -78,10 +83,13 @@ describe('versión mínima compatible (3.26)', () => {
     await writeInventory(root);
     const dry = await cliWatchingWarning(['install', '--no-speckit', '--dry-run']);
     expect(dry.atWarning).toBeNull();
+    expect(dry.out).not.toContain('versión mínima compatible');
     const before = treeFingerprint(root);
     const result = await cliWatchingWarning(['install', '--no-speckit']);
     expect(result.atWarning).toEqual(before);
     expect(result.out).toContain(`versión mínima compatible ${MINIMUM}`);
+    expect(result.out).toContain(compatWarning(MINIMUM));
+    expect(result.out).toContain('tracker.project no se lee por debajo de 0.20.0');
   });
 
   it('doctor muestra la VMC de engine.yaml y el estado más nuevo encontrado', async () => {
@@ -106,7 +114,9 @@ describe('versión mínima compatible (3.26)', () => {
     const docs = ['CHANGELOG.md', 'README.md', 'AGENTS.md', 'core/README.md', 'core/SECURITY.md'];
     const named: Array<{ doc: string; version: string }> = [];
     for (const doc of docs) {
-      const text = readFileSync(path.join(REPO, doc), 'utf8');
+      const full = readFileSync(path.join(REPO, doc), 'utf8');
+      // Las notas de versiones anteriores conservan la VMC que tenían al publicarse; manda la entrada actual.
+      const text = doc === 'CHANGELOG.md' ? full.slice(0, full.indexOf('\n## ', full.indexOf('\n## ') + 1)) : full;
       for (const match of text.matchAll(/(?:versión mínima compatible|VMC)[^0-9\n]{0,40}(\d+\.\d+\.\d+)/gi)) {
         named.push({ doc, version: match[1] });
       }
@@ -115,5 +125,39 @@ describe('versión mínima compatible (3.26)', () => {
     expect(named.some((item) => item.doc === 'CHANGELOG.md')).toBe(true);
     expect(named.filter((item) => item.version !== MINIMUM)).toEqual([]);
     expect(compatWarning(MINIMUM)).toContain(MINIMUM);
+  });
+});
+
+describe('mínimo 0.20.0 por tracker.project (tracker-project-path 4.4)', () => {
+  const FIXTURE = path.join(__dirname, 'fixtures', 'manifest-schema-0.19.0.json');
+
+  it('el mínimo es la versión del paquete que introduce tracker.project', () => {
+    const pkg = JSON.parse(readFileSync(path.join(CORE, 'package.json'), 'utf8')) as { version: string };
+    const lock = JSON.parse(readFileSync(path.join(CORE, 'package-lock.json'), 'utf8')) as { version: string; packages: Record<string, { version?: string }> };
+    expect(MINIMUM).toBe('0.20.0');
+    expect(pkg.version).toBe(MINIMUM);
+    expect(lock.version).toBe(MINIMUM);
+    expect(lock.packages[''].version).toBe(MINIMUM);
+  });
+
+  it('el schema publicado en 0.19.0 rechaza tracker.project nombrando la propiedad', () => {
+    // Fixture: schema/manifest.schema.json de `npm pack @dsalazardev/ai-hub-cli@0.19.0`, idéntico byte a byte a
+    // `git show aca0bd9:core/schema/manifest.schema.json` (comparado al crearlo; el repositorio no tiene tags).
+    const bytes = readFileSync(FIXTURE);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('1ab27a450a70d2016923be9d294b17771a1c40789a63df93ad27cdb53bd55e81');
+    const schema = JSON.parse(bytes.toString('utf8')) as { properties: { tracker: unknown } };
+    const ajv = new Ajv({ allErrors: true, strict: false });
+    const validate = ajv.compile(schema.properties.tracker as object);
+    expect(validate({ kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN' })).toBe(true);
+    expect(validate({ kind: 'gitlab', urlEnv: 'GITLAB_URL', tokenEnv: 'GITLAB_TOKEN', project: 'grp/demo' })).toBe(false);
+    expect(validate.errors?.map((error) => (error.params as { additionalProperty?: string }).additionalProperty)).toContain('project');
+  });
+
+  it('doctor nombra el mínimo nuevo con un manifiesto que declara tracker.project', async () => {
+    await seedFixture(root);
+    const manifest = path.join(root, 'manifest.yaml');
+    await fs.appendFile(manifest, 'tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n  project: grp/demo\n');
+    const check = await checkCompatibility(root);
+    expect(check.detail).toContain('versión mínima compatible 0.20.0');
   });
 });

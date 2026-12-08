@@ -37,7 +37,7 @@ import { speckitDoctorChecks, speckitNotApplicable } from '../speckit/doctor.js'
 import type { CliContext } from './types.js';
 import { missingClaudeHooks } from '../sync/hooks.js';
 import { checkAgentCapabilities } from '../agents/doctor.js';
-import { checkEnvIgnored, checkEnvKeys, checkTrackerScope, checkTrackerToken, type EnvDoctorOptions } from '../env/doctor.js';
+import { checkEnvIgnored, checkEnvKeys, checkTrackerProject, checkTrackerScope, checkTrackerToken, type EnvDoctorOptions } from '../env/doctor.js';
 import { checkControl, checkControlLabels, checkControlScripts, checkControlWebhook } from '../control/doctor.js';
 import { hermesHome, resolveHermes } from '../control/hermes.js';
 import { controlSettings } from '../control/ledger.js';
@@ -386,6 +386,7 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
       for (const check of [
         await checkEnvIgnored(ctx.root),
         await checkEnvKeys(ctx.root, manifest),
+        await checkTrackerProject(ctx.root, manifest),
         await checkTrackerToken(ctx.root, manifest, options),
         // 5.3: los privilegios del token solo se miran con --online (sin red, la salida no cambia).
         ...(options.online ? [await checkTrackerScope(ctx.root, manifest, options)] : []),

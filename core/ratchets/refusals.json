@@ -147,12 +147,27 @@
   {
     "file": "cli/assistant.ts",
     "emitter": "io.err",
+    "template": "tracker: .ai-hub/.env escrito, pero el proyecto no se guardó: {}"
+  },
+  {
+    "file": "cli/assistant.ts",
+    "emitter": "io.err",
     "template": "tracker: .ai-hub/.env escrito, pero manifest.yaml {}; corrígelo y declara manifest.tracker"
   },
   {
     "file": "cli/assistant.ts",
     "emitter": "io.err",
+    "template": "tracker: {}"
+  },
+  {
+    "file": "cli/assistant.ts",
+    "emitter": "io.err",
     "template": "tracker: {}: {}; el token no se guardó ni se mostró"
+  },
+  {
+    "file": "cli/assistant.ts",
+    "emitter": "io.err",
+    "template": "tracker: el proyecto no se guardó: {}"
   },
   {
     "file": "cli/assistant.ts",
@@ -412,6 +427,11 @@
   {
     "file": "cli/onboarding.ts",
     "emitter": "io.err",
+    "template": "tracker: --tracker-project solo se aplica con --declare-tracker; no se escribió nada"
+  },
+  {
+    "file": "cli/onboarding.ts",
+    "emitter": "io.err",
     "template": "tracker: .ai-hub/.env ya tiene {} y {} y manifest.yaml no declara el tracker; decláralo con {} (o ai-hub init en una terminal)"
   },
   {
@@ -423,6 +443,11 @@
     "file": "cli/onboarding.ts",
     "emitter": "io.err",
     "template": "tracker: {}; no se declaró nada (--declare-tracker no escribe credenciales)"
+  },
+  {
+    "file": "cli/onboarding.ts",
+    "emitter": "io.err",
+    "template": "tracker: {}; no se escribió nada"
   },
   {
     "file": "cli/onboarding.ts",
@@ -523,6 +548,26 @@
     "file": "cli/seal.ts",
     "emitter": "io.err",
     "template": "no se pudo leer el diff contra {} (¿repositorio git?)"
+  },
+  {
+    "file": "cli/tracker-project.ts",
+    "emitter": "io.err",
+    "template": "tracker: {}"
+  },
+  {
+    "file": "cli/tracker-project.ts",
+    "emitter": "io.err",
+    "template": "tracker: {}; no se escribió nada"
+  },
+  {
+    "file": "cli/tracker-project.ts",
+    "emitter": "io.err",
+    "template": "tracker: la ruta no es válida ({}); no se escribió nada"
+  },
+  {
+    "file": "cli/tracker-project.ts",
+    "emitter": "io.err",
+    "template": "tracker: manifest.yaml no declara el tracker; decláralo con {} --tracker-project <ruta> (no se escribió nada)"
   },
   {
     "file": "cli/trunk.ts",
@@ -847,11 +892,6 @@
   {
     "file": "control/tick.ts",
     "emitter": "throw Error",
-    "template": "--online necesita {}, {} y {} en .ai-hub/.env"
-  },
-  {
-    "file": "control/tick.ts",
-    "emitter": "throw Error",
     "template": "--online necesita manifest.tracker"
   },
   {
@@ -860,9 +900,24 @@
     "template": "el tracker respondió HTTP {} para la issue {}"
   },
   {
+    "file": "control/tick.ts",
+    "emitter": "throw TrackerConfigError",
+    "template": "--online necesita {} y {} en .ai-hub/.env"
+  },
+  {
+    "file": "control/tick.ts",
+    "emitter": "throw TrackerConfigError",
+    "template": "--online: {}"
+  },
+  {
     "file": "control/tracker.ts",
-    "emitter": "throw TrackerError",
+    "emitter": "throw TrackerConfigError",
     "template": "el plano de control necesita manifest.tracker"
+  },
+  {
+    "file": "control/tracker.ts",
+    "emitter": "throw TrackerConfigError",
+    "template": "missing-keys"
   },
   {
     "file": "control/tracker.ts",
@@ -883,11 +938,6 @@
     "file": "control/tracker.ts",
     "emitter": "throw TrackerError",
     "template": "el tracker respondió HTTP {} ({} {})"
-  },
-  {
-    "file": "control/tracker.ts",
-    "emitter": "throw TrackerError",
-    "template": "faltan en .ai-hub/.env: {}"
   },
   {
     "file": "control/tracker.ts",

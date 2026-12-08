@@ -244,7 +244,10 @@ describe('fase 3 — el hash del plan no cambia (3.5)', () => {
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo' }));
       const sink = { out: [] as string[], err: [] as string[] };
-      const replies: Array<unknown> = [['claude'], 'full', ['py', 'sh', 'ps'], 'sh', '', true, '', ...control];
+      // tracker-project-path D4: el check del paso de control exige un tracker con proyecto; las tres corridas lo
+      // configuran igual (URL, token, proyecto y sin verificación), así que el hash del plan sigue siendo comparable.
+      const tracker = ['s', 'https://gitlab.example.test', 'glpat-plan-hash', 'grp/demo', ''];
+      const replies: Array<unknown> = [['claude'], 'full', ['py', 'sh', 'ps'], 'sh', '', true, ...tracker, ...control];
       let index = 0;
       const next = (): unknown => (index < replies.length ? replies[index++] : null);
       const prompts = {
@@ -919,7 +922,8 @@ describe('init-fiabilidad 4.7 — sin secretos en el resumen (IO-03)', () => {
     const TRACKER_SENTINEL = 'AIHUB_TRACKER_SENTINEL_4c7d';
     await fs.rm(path.join(h.root, '.ai-hub', '.env'), { force: true });
     hermes.failOn.set('webhook subscribe', { stderr: `Error: route refused for ${BOT_TOKEN}` });
-    const result = await assistantInit(['s', 'https://gitlab.example.invalid', TRACKER_SENTINEL], ACCEPT);
+    // tracker-project-path 5.2: tras el token llega la pregunta del proyecto (y la oferta de verificación).
+    const result = await assistantInit(['s', 'https://gitlab.example.invalid', TRACKER_SENTINEL, 'grp/demo', ''], ACCEPT);
     expect(result.code, result.text).toBe(0);
     expect(result.out.slice(-3)).toEqual([
       'ai-hub-integration: name=tracker state=completada stage=- action=-',
