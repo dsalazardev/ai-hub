@@ -14,8 +14,7 @@ import { checkEnvIgnored, checkEnvKeys, checkTrackerScope, checkTrackerToken, ty
 import { parseDotenv } from '../src/env/dotenv.js';
 import { createBackup } from '../src/backup/snapshots.js';
 import { gitHookScript, FAIL_OPEN_PREFIX } from '../src/cli/githooks.js';
-import { shellCandidates } from '../src/speckit/commands.js';
-import type { SpeckitSettings } from '../src/speckit/settings.js';
+import { findBash } from '../src/control/shell.js';
 import type { ProjectManifest } from '../src/manifest/manifest.js';
 import type { CliIO } from '../src/cli/types.js';
 import { fakeRunner } from './speckit-fake.js';
@@ -663,10 +662,11 @@ describe('fail-open git hooks (2.11)', () => {
   });
 
   it('a hook exits 0 when npx is not on PATH', async () => {
-    const settings = { script: 'sh' } as SpeckitSettings;
-    const shell = shellCandidates(settings)
-      .map((candidate) => candidate.command)
-      .find((command) => spawnSync(command, ['-c', 'echo ok'], { encoding: 'utf8', shell: false }).stdout?.trim() === 'ok');
+    // El bash con el que git ejecuta el hook: en Windows el de Git for Windows. `findBash` descarta System32 y
+    // WindowsApps, cuyo `bash.exe` es el lanzador de WSL: un bash de Linux que no entiende la ruta Windows del hook
+    // y sale 127 antes de leer el prefijo (lo que ocurría con el `bash` del PATH al lanzar desde PowerShell).
+    const found = await findBash({ platform: process.platform, env: process.env, exists: async (file) => existsSync(file) });
+    const shell = found !== null && spawnSync(found, ['-c', 'echo ok'], { encoding: 'utf8', shell: false }).stdout?.trim() === 'ok' ? found : undefined;
     if (shell === undefined) {
       return;
     }
