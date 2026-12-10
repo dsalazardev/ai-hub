@@ -23,9 +23,11 @@ export function compatWarning(minimum: string): string {
     `aviso: versión mínima compatible ${minimum}. Esta versión escribe telemetría runs v${RUN_SCHEMA_VERSION} y estado en ` +
     `${STATE_DIR}/; volver a un binario anterior a ${minimum} no está soportado: poda esa telemetría por nombre ` +
     `(no se recupera) y no lee concesiones ni asociaciones. Copia .ai-hub/runs/ a mano antes de volver atrás. ` +
-    `Un manifest.yaml con tracker.project no se lee por debajo de ${minimum}: para volver atrás, quita tracker.project, ` +
-    `devuelve la ruta a ${TRACKER_DESCRIPTORS.gitlab.projectEnvKey} (o ${TRACKER_DESCRIPTORS.github.projectEnvKey}) en ` +
-    `${HARNESS_ENV_FILE} a mano y ejecuta ai-hub sync.`
+    `Un manifest.yaml con advisor.capabilities no se lee por debajo de 0.21.0: para volver a 0.20.0, quita ` +
+    `advisor.capabilities, reinstala 0.20.0 y ejecuta ai-hub control enroll --yes (las claves y la skill del advisor ` +
+    `quedan sin uso). Un manifest.yaml con tracker.project no se lee por debajo de 0.20.0: para volver atrás, quita ` +
+    `tracker.project, devuelve la ruta a ${TRACKER_DESCRIPTORS.gitlab.projectEnvKey} (o ` +
+    `${TRACKER_DESCRIPTORS.github.projectEnvKey}) en ${HARNESS_ENV_FILE} a mano y ejecuta ai-hub sync.`
   );
 }
 

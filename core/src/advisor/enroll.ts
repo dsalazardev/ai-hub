@@ -21,10 +21,12 @@ import { materializeAdvisorProfile } from './profile.js';
 
 export const ADVISOR_ACTION = 'ai-hub advisor enroll';
 
-/** Línea del resumen de un advisor inscrito (hermes-advisor › Capabilities … stay disabled until isolation is proven). */
-export function advisorSummary(profile: string): string[] {
+/**
+ * Líneas de un advisor recién inscrito. El nivel (activo o inerte) no va aquí: lo imprime quien lo recalcula después
+ * con `levelLine` (installation-context-and-advisor-write 6.2), para que ninguna línea fija lo contradiga.
+ */
+export function advisorSummary(_profile: string): string[] {
   return [
-    `advisor: ${profile} (inscrito, inerte hasta verificar el aislamiento)`,
     // design.md › Risks › ASSUMPTION: shared gateway (8.1, sin home desechable): el gateway queda sin verificar.
     'advisor: inscrito (sin verificar el gateway)',
   ];

@@ -220,10 +220,18 @@ propuesta D-65 de `.claude/settings.json`. Para salir:
 **A 0.19.0:** si usas `init --connect-hermes`, añade `--advisor-pending`. El par de poll heredado se retira con
 `ai-hub control unenroll --legacy`.
 
-**A 0.20.0:** la versión mínima compatible sube a 0.20.0. Tu `GITLAB_PROJECT_PATH` en `.ai-hub/.env` sigue
+**A 0.20.0:** el suelo de compatibilidad sube a 0.20.0. Tu `GITLAB_PROJECT_PATH` en `.ai-hub/.env` sigue
 funcionando; `ai-hub tracker set-project <ruta>` lo pasa al manifiesto. Un `manifest.yaml` con `tracker.project` no
 se lee por debajo de 0.20.0: para volver atrás, quita `tracker.project`, devuelve la ruta a `GITLAB_PROJECT_PATH` en
 `.ai-hub/.env` a mano y ejecuta `ai-hub sync`.
+
+**A 0.21.0:** la versión mínima compatible sube a 0.21.0. Migración sin editar nada a mano: (1) instala 0.21.0 y
+ejecuta `ai-hub upgrade` (no toca `.ai-hub/.env`); (2) `ai-hub control enroll --yes` re-renderiza la skill de control
+a v=4 con copia previa y conserva el bot, el `.env` y el cron; (3) `ai-hub advisor enroll` no vuelve a pedir el token
+de Discord si el advisor ya tiene su bot, crea la skill del proyecto, pasa la skill compartida a v=2 con copia y
+ofrece la credencial, las capacidades y la aceptación del riesgo; (4) comprueba con `ai-hub advisor enroll --check` y
+`ai-hub doctor`. Rollback a 0.20.0: quita `advisor.capabilities` del manifiesto, reinstala 0.20.0 y ejecuta
+`ai-hub control enroll --yes`; las claves y la skill del advisor quedan sin uso.
 
 ## Plano de control (hermes-control)
 
@@ -442,6 +450,68 @@ npx ai-hub control enroll --check      # solo lectura: perfil, credenciales por 
 
 Cada acción termina en `ai-hub control enroll --check` = 0.
 
+### La raíz es un dato de la instalación
+
+La raíz del proyecto es la de la instalación: la que usan `init`, `install` y `enroll` (`init` puede fijarla con
+`--dir` o `AI_HUB_DIR`). Se guarda en forma canónica (ruta real, absoluta, con `/` y sin separador final) solo en las
+skills de cada proyecto y en el script del poll; nunca en `.env`, `config.yaml` ni `SOUL.md`, y nunca sale de un
+mensaje de Discord ni de un argumento de la skill. Una raíz con comilla simple, salto de línea o un carácter de control
+se rechaza con código 2 antes de escribir nada en Hermes. Cada comando de skill lleva `--project <id>`: si la carpeta
+contiene otro proyecto sale 2 con `project_mismatch` sin escribir nada.
+
+**Proyecto movido.** Si mueves o renombras la carpeta, la skill sigue apuntando a la raíz vieja y su comando falla en
+`cd` sin escribir nada. `ai-hub control enroll --check` y `ai-hub advisor enroll --check` lo dicen en la fila `root`
+(«la skill registra X y la raíz actual es Y»). Desde la carpeta nueva ejecuta `ai-hub control enroll --yes` y
+`ai-hub advisor enroll`: sustituyen las skills con copia previa.
+
+**bash en Windows.** Hermes ejecuta los comandos de las skills con bash en todas las plataformas: en Windows, el de
+Git for Windows; en Linux y macOS, `bash` en el `PATH`. Las skills son POSIX `sh` y nunca pasan por PowerShell. La fila
+`shell` de los dos `--check` busca bash donde lo busca Hermes y falla si no está (en Windows nombra Git for Windows; un
+`$SHELL` dash o zsh sin bash no basta).
+
+### Un bot por host
+
+Cada host tiene su propio bot de Discord y sus propios perfiles. El mismo token en dos perfiles del mismo host se
+rechaza nombrando el perfil dueño. El mismo bot en dos hosts no está soportado: no hay latido (heartbeat) entre hosts
+y los dos responderían en el canal. En otro PC, instala con su propio bot y retira el anterior con
+`ai-hub control unenroll --yes`. Un segundo host arranca con todas las capacidades del advisor desactivadas hasta que
+verifica sus propios checks.
+
+### Escritura del advisor (0.21.0)
+
+El advisor puede crear issues (`issue_create`) y añadir notas (`issue_note`) en GitLab solo tras la confirmación del
+autor, con tres condiciones que da la persona en `ai-hub advisor enroll` (o en el paso de control de `init`, después
+del token del advisor), cada una saltable:
+
+1. **Credencial propia** del advisor para este proyecto, enmascarada o con `--tracker-token-stdin`: se guarda solo en
+   el `.env` del perfil del advisor como `AI_HUB_TRACKER_URL_<ID>` y `AI_HUB_TRACKER_TOKEN_<ID>`. Tiene que ser distinta
+   del token del proyecto (`.ai-hub/.env`) y de cualquier valor de otro perfil; compartirla no está soportado
+   (`credential_reuse`). Los comandos del advisor nunca cargan `.ai-hub/.env`.
+2. **Capacidades** declaradas en `manifest.advisor.capabilities` (`--capabilities issue_create,issue_note`).
+   `repo_read` y `execution_request` no se pueden declarar.
+3. **Aceptación del riesgo de usuario compartido** (`--accept-shared-user-risk`): el advisor y el control corren con el
+   mismo usuario del sistema; si Hermes le da una terminal, el agente del advisor podría leer otros archivos de ese
+   usuario.
+
+Con las tres y los checks locales en verde (`profile_separate`, `credential_present`, `credential_reuse`,
+`no_control_path`, `allowlist`, `skill_current`, `shell`, `tracker_supported`, `project_resolves`; y
+`credential_online` con `--online`), el advisor queda **«activo, nivel local, riesgo de usuario compartido
+aceptado»**. Esa etiqueta no significa aislamiento: no demuestra que el advisor no pueda leer otros archivos del
+usuario; eso lo medirá la verificación 2.3/2.8, que sigue pendiente, y `repo_read` y `execution_request` siguen
+desactivadas. El registro del nivel es de este host y esta versión de Hermes; `ai-hub advisor enroll --revoke` lo
+borra, y un resultado 2.3/2.8 que muestre acceso al `.env` de control lo anula. Cada confirmación lo recalcula, con un
+límite de 10 escrituras por hora y proyecto.
+
+En el canal, la skill del proyecto (`ai-hub-advisor-<proyecto>`) ejecuta solo `ai-hub advisor draft` y
+`ai-hub advisor confirm --project <id>`: el borrador muestra un token de 10 caracteres válido una hora y de un solo
+uso, y la issue se crea con `ai::todo` y una nota de origen. Los borradores viven fuera del repositorio, en
+`<hermes>/profiles/<advisor>/ai-hub-private/<proyecto>/` (o bajo `AI_HUB_PRIVATE_DIR`). Solo GitLab: con un tracker
+GitHub el advisor queda inerte (`tracker github sin cliente del advisor`).
+
+**Rol mínimo en GitLab.** La credencial del advisor necesita el rol **Guest** en el proyecto (la tabla de permisos de
+GitLab da a Guest «Create issues» y «Leave comments») y un token con el scope `api` (`read_api` es solo lectura).
+Fuentes: <https://docs.gitlab.com/user/permissions/> y <https://docs.gitlab.com/security/tokens/access_token_scopes/>.
+
 ### Retiro de lo que AI-Hub escribe en el host
 
 Todo lo que la instalación deja en Hermes, fuera del repositorio, tiene un comando que lo retira. `ai-hub control unenroll` (por defecto `--dry-run`; aplica con `--yes`) solo toca lo que pertenece a esta raíz: un script cuyo `REPO=` es otra raíz se nombra y no se modifica.
@@ -453,6 +523,7 @@ Todo lo que la instalación deja en Hermes, fuera del repositorio, tiene un coma
 | Ruta de GitLab de este proyecto (`ai-hub-gitlab-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
 | Skill de este proyecto (`skills/ai-hub-control-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
 | Marca de aviso único del poll (`scripts/.<script>.orphan-notified`) | el propio script | `ai-hub control unenroll --yes`, o sola al volver el proyecto |
+| Skill del advisor de este proyecto (`skills/ai-hub-advisor-<proyecto>`) | `init`, `advisor enroll` | `ai-hub control unenroll --yes` (solo si su `cd` es esta raíz) |
 | Perfil de control (identidad, skill, `.env`) | `init`, `control enroll` | `ai-hub control unenroll --yes --delete-profile control`, con confirmación |
 | Perfil del advisor (identidad, skill, `.env`) | `init`, `advisor enroll` | `ai-hub control unenroll --yes --delete-profile advisor`, con confirmación |
 | Bloque webhook del `config.yaml` del dueño del listener | la persona, al aplicar la propuesta D-65 | la persona (configuración ajena: AI-Hub nunca la edita) |

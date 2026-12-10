@@ -90,6 +90,11 @@ export function projectHostNames(profile: string, projectId: string, pollJob?: s
   };
 }
 
+/** Skill del advisor de un proyecto (installation-context-and-advisor-write D3): `ai-hub-advisor-<proyecto>`. */
+export function advisorSkillName(projectId: string): string {
+  return bounded(`ai-hub-advisor-${projectId}`, projectId);
+}
+
 /** Par heredado de 0.17–0.18: un solo script, job, ruta y skill por perfil. Se informa y solo se retira con `--legacy`. */
 export const LEGACY_HOST_NAMES: ProjectHostNames = {
   script: 'control-poll.sh',

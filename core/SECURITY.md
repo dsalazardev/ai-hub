@@ -91,7 +91,9 @@ writes outside the declared mechanisms.
 
 ### Versions and recovery
 
-- Minimum compatible version: 0.20.0 (`core/engine/engine.yaml` › `compatibility.minimum`). Going back to
+- Minimum compatible version: 0.21.0 (`core/engine/engine.yaml` › `compatibility.minimum`). 0.20.0 rejects
+  `manifest.advisor.capabilities`; manual rollback to 0.20.0: remove `advisor.capabilities`, reinstall 0.20.0 and run
+  `ai-hub control enroll --yes` (the advisor keys and per-project skill stay unused). Going back to
   0.12.0–0.17.x is not supported: measured with the published packages, those versions prune v2 runs by name
   (not recoverable) and reject `tracker.kind: github`. 0.18.0 and 0.19.0 reject `manifest.tracker.project`
   (`additionalProperties: false`); a manifest without it stays readable by them, but going back below 0.20.0 is not

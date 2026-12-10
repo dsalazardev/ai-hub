@@ -261,7 +261,8 @@ describe('fase 3 — plantilla de la skill (3.8)', () => {
     // named-hermes-profiles D3: una skill por proyecto, con su nombre y su canal.
     expect(text).toMatch(/^---\nname: __AI_HUB_SKILL__\n/);
     expect(text).toContain('the Discord channel `__AI_HUB_CHANNEL__`');
-    expect(text).toContain('npx --no-install ai-hub control apply --approver <author-id> -- <word>');
+    // installation-context-and-advisor-write 1.2: v=4 pasa --project y usa marcadores válidos en sh.
+    expect(text).toContain('npx --no-install ai-hub control apply --project __AI_HUB_PROJECT__ --approver AUTHOR_ID -- WORD');
     expect(text).toContain('verbatim');
     expect(text.replace('no `curl`, no `glab`, no `git push`', '')).not.toMatch(/\bcurl\b|\bglab\b|git push/);
     expect(text).not.toMatch(/telegram/i);

@@ -37,7 +37,10 @@ describe('doctor y el advisor (8.5)', () => {
   it('inscrito: inerte, las cuatro capacidades apagadas con la prueba que falta y el .env por presencia, sin valores', async () => {
     await advisorProfile('hermes-advisor', `DISCORD_BOT_TOKEN=${SENTINEL}\nDISCORD_ALLOWED_USERS=1\nDISCORD_ALLOWED_CHANNELS=2\n`);
     const rows = await advisorDoctor(h.root, await manifest(), home, CURRENT);
-    expect(rows.map((row) => [row.id, row.ok])).toEqual([['advisor', true], ['advisor:env', true]]);
+    // installation-context-and-advisor-write 4.4: credencial por presencia y raíz registrada en la skill del proyecto
+    // (sin la skill de 0.21, la fila root falla nombrando ai-hub advisor enroll).
+    expect(rows.map((row) => [row.id, row.ok])).toEqual([['advisor', true], ['advisor:env', true], ['advisor:credential', true], ['advisor:root', false]]);
+    expect(rows.find((row) => row.id === 'advisor:root')?.detail).toContain('ai-hub advisor enroll');
     expect(rows[0].detail).toContain('advisor hermes-advisor: inscrito e inerte');
     for (const capability of ['repo_read', 'issue_create', 'issue_note', 'execution_request']) {
       expect(rows[0].detail).toContain(`${capability}: desactivada (falta la verificación de aislamiento`);

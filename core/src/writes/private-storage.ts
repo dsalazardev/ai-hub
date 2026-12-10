@@ -98,16 +98,25 @@ export async function resolvePrivateStorage(root: string, host: PrivateStorageHo
   if (!configured || configured.trim() === '') {
     return { ok: false, reason: 'private_storage_unconfigured', detail: `configura ${PRIVATE_DIR_ENV} con una carpeta privada fuera del repositorio` };
   }
+  return validatePrivateDir(root, configured, host, PRIVATE_DIR_ENV);
+}
+
+/**
+ * Valida una carpeta privada concreta (installation-context-and-advisor-write D10): ruta absoluta, fuera del
+ * repositorio, fuera de una carpeta sincronizada detectada y con acceso de un solo usuario (700 y dueño en POSIX; en
+ * Windows, solo el usuario y las cuentas del sistema). `label` nombra el origen en los mensajes.
+ */
+export async function validatePrivateDir(root: string, configured: string, host: PrivateStorageHost, label: string): Promise<PrivateStorageResult> {
   if (!path.isAbsolute(configured)) {
-    return { ok: false, reason: 'private_storage_invalid', detail: `${PRIVATE_DIR_ENV} debe ser una ruta absoluta` };
+    return { ok: false, reason: 'private_storage_invalid', detail: `${label} debe ser una ruta absoluta` };
   }
   const dir = path.resolve(configured);
   if (inside(dir, root)) {
-    return { ok: false, reason: 'private_storage_invalid', detail: `${PRIVATE_DIR_ENV} está dentro del repositorio` };
+    return { ok: false, reason: 'private_storage_invalid', detail: `${label} está dentro del repositorio` };
   }
   const synced = detectSyncedFolder(dir, host.env);
   if (synced !== null) {
-    return { ok: false, reason: 'private_storage_invalid', detail: `${PRIVATE_DIR_ENV} está dentro de una carpeta sincronizada (${synced})` };
+    return { ok: false, reason: 'private_storage_invalid', detail: `${label} está dentro de una carpeta sincronizada (${synced})` };
   }
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   if (host.platform === 'win32') {

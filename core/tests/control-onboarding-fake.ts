@@ -128,7 +128,12 @@ async function envOf(dir: string): Promise<Record<string, string>> {
 export async function fakeHermes(root: string, version = '0.23.0'): Promise<FakeHermes> {
   const sandbox = path.join(root, '.sandbox');
   const windows = process.platform === 'win32';
-  const env: Record<string, string> = windows ? { PATH: '', LOCALAPPDATA: sandbox } : { PATH: '' };
+  // installation-context-and-advisor-write D2: la fila `shell` busca bash donde lo busca Hermes. El host falso trae uno
+  // simulado en su propio PATH (nunca el del sistema); las pruebas de «sin bash» lo quitan del PATH.
+  const shellDir = path.join(sandbox, 'shell');
+  await fs.mkdir(shellDir, { recursive: true });
+  await fs.writeFile(path.join(shellDir, windows ? 'bash.exe' : 'bash'), 'fake');
+  const env: Record<string, string> = windows ? { PATH: shellDir, LOCALAPPDATA: sandbox } : { PATH: shellDir };
   const home = windows ? path.join(sandbox, 'home') : sandbox;
   const bin = path.join(sandbox, 'bin', windows ? 'hermes.exe' : 'hermes');
   await fs.mkdir(path.dirname(bin), { recursive: true });

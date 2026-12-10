@@ -4,7 +4,7 @@ import type { TrackerFetch } from '../control/tracker.js';
  * Cliente del tracker del advisor (R-079, R-084): solo leer issues, crear issues y publicar notas en el proyecto
  * configurado. Valida método, ruta, proyecto, campos del cuerpo, etiquetas, tamaños y ritmo antes de enviar nada;
  * actualizar etiquetas, hacer merge o cerrar falla en el propio cliente, sin petición de red. Las escrituras siguen
- * desactivadas mientras no haya una verificación de aislamiento (R-085): el cliente las rechaza también sin red.
+ * desactivadas mientras la capacidad efectiva no esté activa (R-085, nivel local D7): el cliente las rechaza sin red.
  */
 
 export const ADVISOR_LABEL = 'ai::todo';
@@ -12,7 +12,7 @@ export const LIMITS = { title: 255, description: 20_000, note: 5_000, writesPerH
 
 export class AdvisorClientError extends Error {
   constructor(
-    readonly reasonCode: 'not_allowlisted' | 'capability_disabled' | 'invalid_body' | 'rate_limited',
+    readonly reasonCode: 'not_allowlisted' | 'capability_disabled' | 'invalid_body' | 'rate_limited' | 'tracker_status',
     message: string,
   ) {
     super(message);
@@ -25,7 +25,7 @@ export interface AdvisorClientOptions {
   project: string;
   token: string;
   fetch: TrackerFetch;
-  /** Escrituras habilitadas (solo con aislamiento verificado para este host y versión). */
+  /** Escrituras habilitadas: solo con la capacidad efectiva activa para este host (nivel local, D7). */
   writesEnabled: boolean;
   now?: () => Date;
 }
@@ -60,7 +60,7 @@ export class AdvisorClient {
         throw new AdvisorClientError('invalid_body', `cuerpo fuera de la allowlist del advisor (${isNote ? 'nota: body' : `issue: title, description y labels=${ADVISOR_LABEL}`}); no se envía`);
       }
       if (!this.options.writesEnabled) {
-        throw new AdvisorClientError('capability_disabled', 'las escrituras del advisor están desactivadas hasta verificar el aislamiento del perfil; no se envía');
+        throw new AdvisorClientError('capability_disabled', 'las escrituras del advisor están desactivadas en este host (capacidad no activa); no se envía');
       }
       const now = (this.options.now ?? (() => new Date()))().getTime();
       const recent = this.writes.filter((ts) => now - ts < 3_600_000);
@@ -74,6 +74,10 @@ export class AdvisorClient {
       headers: { 'PRIVATE-TOKEN': this.options.token, 'Content-Type': 'application/json' },
       ...(operation.body ? { body: JSON.stringify(operation.body) } : {}),
     });
+    // Una respuesta que no es 2xx no es un éxito: se informa con su estado, nunca con el cuerpo ni la credencial.
+    if (typeof response.status === 'number' && (response.status < 200 || response.status > 299)) {
+      throw new AdvisorClientError('tracker_status', `el tracker respondió ${response.status} a ${operation.method} ${operation.path.replace(/\?.*$/, '')}`);
+    }
     return response.json();
   }
 

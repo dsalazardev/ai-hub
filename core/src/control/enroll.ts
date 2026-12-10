@@ -26,6 +26,9 @@ import type { RunResult } from '../speckit/runner.js';
 import { findingLine, scanPollScripts } from './orphans.js';
 import { DEFAULT_CONTROL_PROFILE, LEGACY_HOST_NAMES, profiles, projectHostNames, type ProjectHostNames } from './profiles.js';
 import { recordedRepo, sameRoot } from './unenroll.js';
+import { installationRoot } from './root.js';
+import { shellRow } from './shell.js';
+import { bindingConflict } from './skill-guard.js';
 
 /**
  * `ai-hub control enroll`: instala en Hermes el lado operativo del plano de control (perfil, skill, scripts,
@@ -157,12 +160,14 @@ export interface TemplateVars {
   /** Skill y canal del proyecto (named-hermes-profiles D3: una skill por proyecto en el perfil). */
   skill?: string;
   channel?: string;
+  /** Id del proyecto que la skill pasa con `--project` (installation-context-and-advisor-write D1). */
+  project?: string;
 }
 
 export async function render(template: string, repo: string, vars: TemplateVars = {}): Promise<string> {
   const slash = (value: string) => value.replace(/\\/g, '/');
   let text = (await readTemplate(template)).split('__AI_HUB_REPO__').join(slash(repo));
-  for (const [key, value] of [['__AI_HUB_PROFILE__', vars.profile], ['__AI_HUB_JOB__', vars.job], ['__AI_HUB_MARK__', vars.mark], ['__AI_HUB_SKILL__', vars.skill], ['__AI_HUB_CHANNEL__', vars.channel]] as const) {
+  for (const [key, value] of [['__AI_HUB_PROFILE__', vars.profile], ['__AI_HUB_JOB__', vars.job], ['__AI_HUB_MARK__', vars.mark], ['__AI_HUB_SKILL__', vars.skill], ['__AI_HUB_CHANNEL__', vars.channel], ['__AI_HUB_PROJECT__', vars.project]] as const) {
     if (value !== undefined) {
       text = text.split(key).join(slash(value));
     }
@@ -181,8 +186,8 @@ export function pollVars(profileDir: string, profile: string, job: string, scrip
 }
 
 /** Variables de la skill de este proyecto: su nombre y el canal de control que atiende. */
-export function skillVars(names: ProjectHostNames, channelId: string | undefined): TemplateVars {
-  return { skill: names.skill, channel: channelId ?? '(sin canal declarado en manifest.control.channelId)' };
+export function skillVars(names: ProjectHostNames, channelId: string | undefined, projectId: string): TemplateVars {
+  return { skill: names.skill, channel: channelId ?? '(sin canal declarado en manifest.control.channelId)', project: projectId };
 }
 
 /** Paso de un script gestionado: crea si falta, sustituye con copia si está desactualizado y respeta uno ajeno. */
@@ -228,6 +233,13 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     }
     throw error;
   }
+  // installation-context-and-advisor-write D1: las skills y el script llevan la raíz canónica de la instalación
+  // (realpath, `/`, sin separador final). Una raíz que no se puede citar en sh se rechaza antes de escribir en Hermes.
+  const canonical = await installationRoot(root);
+  if (!canonical.ok && options.mode !== 'check') {
+    return { code: 2, lines: [`[FAIL] ${canonical.message}`], stage: 'root', action: 'mueve el proyecto a una carpeta sin comillas, saltos de línea ni caracteres de control' };
+  }
+  const repo = canonical.ok ? canonical.root : root;
   // named-hermes-profiles D3: el script y el job de poll y la ruta de GitLab de ESTE proyecto; el par heredado no se toca.
   const names = projectHostNames(profile, manifest.project.id, settings.pollJob);
   // webhook-operativo 4.1: Hermes ausente o viejo es una etapa con su código, no una excepción.
@@ -322,7 +334,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     );
 
     const skillFile = path.join(profileDir, 'skills', names.skill, 'SKILL.md');
-    const { state: skillState } = await scriptState(skillFile, await render('hermes/SKILL.md', root, skillVars(names, settings.channelId)), root);
+    const { state: skillState } = await scriptState(skillFile, await render('hermes/SKILL.md', repo, skillVars(names, settings.channelId, manifest.project.id)), repo);
     add(
       'skill',
       skillState === 'current' || skillState === 'unmanaged' ? 'ok' : 'fail',
@@ -334,7 +346,7 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     // reemplaza, y solo `unenroll --legacy` la retira si es de esta raíz.
     const legacySkill = await recordedRepo(path.join(profileDir, 'skills', LEGACY_HOST_NAMES.skill, 'SKILL.md'));
     if (legacySkill?.managed) {
-      const own = legacySkill.repo !== null && sameRoot(legacySkill.repo, root);
+      const own = legacySkill.repo !== null && sameRoot(legacySkill.repo, repo);
       add(
         'skill heredada',
         'ok',
@@ -351,16 +363,29 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
       [names.script, 'control-poll.sh', pollVars(profileDir, profile, settings.pollJob, names.script)],
       [names.routeScript, 'gitlab-route.sh', {}],
     ] as const) {
-      const { state } = await scriptState(path.join(scriptsDir(profileDir), name), await render(`hermes/${template}`, root, vars), root);
+      const { state } = await scriptState(path.join(scriptsDir(profileDir), name), await render(`hermes/${template}`, repo, vars), repo);
       if (state === 'absent' || state === 'outdated') {
         scriptsOk = false;
       }
       scriptNotes.push(state === 'current' ? name : `${name} ${state === 'absent' ? 'falta' : state === 'outdated' ? 'desactualizado' : 'no gestionado (sin marca de AI-Hub; no se toca)'}`);
     }
     add('scripts', scriptsOk ? 'ok' : 'fail', `scripts: ${scriptNotes.join(', ')}`, 'scripts', ENROLL_ACTION);
+    // installation-context-and-advisor-write D1/D2: la raíz que registra la skill del proyecto y el bash que usa Hermes.
+    const recorded = await recordedRepo(skillFile);
+    if (!canonical.ok) {
+      add('root', 'fail', `root: ${canonical.message}`, 'root', 'mueve el proyecto a una carpeta sin comillas, saltos de línea ni caracteres de control');
+    } else if (recorded === null) {
+      add('root', 'fail', `root: la skill del proyecto no existe todavía (raíz actual ${repo})`, 'skill', ENROLL_ACTION);
+    } else if (recorded.repo !== null && sameRoot(recorded.repo, repo)) {
+      add('root', 'ok', `root: ${repo}`, 'skill');
+    } else {
+      add('root', 'fail', `root: la skill registra ${recorded.repo ?? '(sin raíz)'} y la raíz actual es ${repo}`, 'skill', ENROLL_ACTION);
+    }
+    const shell = await shellRow(options.host);
+    add('shell', shell.ok ? 'ok' : 'fail', shell.line, 'shell', shell.ok ? undefined : 'instala bash (Git for Windows en Windows)');
     // named-hermes-profiles 4.1: scripts de poll de otra raíz. Uno de este proyecto con otra raíz falla; uno huérfano
     // de otro proyecto se informa con su limpieza manual. Solo lectura de los scripts gestionados.
-    for (const finding of await scanPollScripts(home, [profile], root, manifest.project.id)) {
+    for (const finding of await scanPollScripts(home, [profile], repo, manifest.project.id)) {
       const line = findingLine(finding);
       if (line !== null) {
         const component = finding.kind === 'stale' ? 'raíz del script' : finding.kind === 'legacy' ? 'par heredado' : 'script huérfano';
@@ -525,6 +550,11 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
   }
 
   const profileExists = await exists(profileDir);
+  // host-profiles › Projects sharing a profile are bound to their own channels: antes de cualquier escritura.
+  const conflict = profileExists ? await bindingConflict(profileDir, { profile, project: manifest.project.id, channel: settings.channelId, root: repo }) : null;
+  if (conflict !== null) {
+    return { code: 1, lines: [...lines, `[FAIL] ${conflict}`], stage: 'skill', action: ENROLL_ACTION };
+  }
   let createdThisRun = false;
   let identityPending: string | null = null;
   let identityReason: 'edited' | 'unmarked' | null = null;
@@ -579,17 +609,17 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
       stage: 'skill',
       piece: 'skill',
       // 4.15: la skill también es gestionada, para que una instalación existente reciba la confirmación de cuatro palabras.
-      ...(await scriptStep(path.join(profileDir, 'skills', names.skill, 'SKILL.md'), await render('hermes/SKILL.md', root, skillVars(names, settings.channelId)), root, 'skill', 'hermes-profile-skill')),
+      ...(await scriptStep(path.join(profileDir, 'skills', names.skill, 'SKILL.md'), await render('hermes/SKILL.md', repo, skillVars(names, settings.channelId, manifest.project.id)), repo, 'skill', 'hermes-profile-skill')),
     },
     {
       stage: 'scripts',
       piece: 'scripts',
-      ...(await scriptStep(path.join(scripts, names.script), await render('hermes/control-poll.sh', root, pollVars(profileDir, profile, settings.pollJob, names.script)), root)),
+      ...(await scriptStep(path.join(scripts, names.script), await render('hermes/control-poll.sh', repo, pollVars(profileDir, profile, settings.pollJob, names.script)), repo)),
     },
     {
       stage: 'scripts',
       piece: 'scripts',
-      ...(await scriptStep(path.join(scripts, names.routeScript), await render('hermes/gitlab-route.sh', root), root)),
+      ...(await scriptStep(path.join(scripts, names.routeScript), await render('hermes/gitlab-route.sh', repo), repo)),
     },
     {
       stage: 'cron',

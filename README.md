@@ -34,6 +34,10 @@ Para el mínimo de 0.1.x: `init --preset-only --yes`. Para el catálogo completo
 
 `init` detecta el preset desde `package.json`, `angular.json`, `pyproject.toml` o `requirements.txt`. Si dos presets empatan, exige `--preset <id>`. El plan tiene un hash SHA-256 determinista.
 
+### Hermes: raíz, bash y escritura del advisor (0.21.0)
+
+La raíz del proyecto queda en las skills de Hermes como dato de la instalación; si mueves la carpeta, `control enroll --check` y `advisor enroll --check` lo dicen en la fila `root` y `control enroll --yes` más `advisor enroll` desde la carpeta nueva lo corrigen. Hermes ejecuta las skills con bash (en Windows, el de Git for Windows). El advisor puede crear issues y notas en GitLab tras la confirmación del autor, con credencial propia, capacidades declaradas y la aceptación del riesgo de usuario compartido: queda «activo, nivel local, riesgo de usuario compartido aceptado», que no es aislamiento. Un bot por host: el mismo bot en dos hosts no está soportado. Detalle en `core/README.md` › Plano de control.
+
 ### Asistente de onboarding (0.7.0)
 
 `ai-hub init` **sin flags** en una terminal real (TTY en stdout y stdin, fuera del checkout del motor) abre un asistente interactivo de `@clack/prompts`. El gate vive al inicio de `cmdInit`: con cualquier flag, con la salida pipeada o en CI, ni una línea del asistente se ejecuta y la salida es byte a byte la del flujo de flags.

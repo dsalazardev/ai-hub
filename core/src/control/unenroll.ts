@@ -1,9 +1,10 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadManifestContext } from '../manifest/manifest.js';
 import { HermesNotFoundError, HermesVersionError, hermesHome, resolveHermes, supportsCronPause, type HermesCli, type ResolverHost } from './hermes.js';
 import { MANAGED_MARK } from './scripts.js';
-import { LEGACY_HOST_NAMES, profiles, projectHostNames, type ProfileRole } from './profiles.js';
+import { LEGACY_HOST_NAMES, advisorSkillName, profiles, projectHostNames, type ProfileRole } from './profiles.js';
 
 /**
  * `ai-hub control unenroll` (named-hermes-profiles, host-profiles › Retiring is part of the installation): retira de
@@ -58,10 +59,20 @@ export async function recordedRepo(file: string): Promise<{ managed: boolean; re
   return { managed: MANAGED_MARK.test(text), repo: match ? match[1] : null };
 }
 
-/** Misma raíz, sin distinguir separadores ni, en Windows, mayúsculas. */
+/**
+ * Misma raíz, sin distinguir separadores ni, en Windows, mayúsculas. Si la ruta existe se compara su destino real
+ * (enlace simbólico o junction: installation-context-and-advisor-write D1); si no existe, la ruta tal cual.
+ */
 export function sameRoot(a: string, b: string): boolean {
+  const real = (value: string): string => {
+    try {
+      return fsSync.realpathSync.native(value);
+    } catch {
+      return value;
+    }
+  };
   const norm = (value: string) => {
-    const resolved = path.resolve(value.replace(/\//g, path.sep)).replace(/[\\/]+$/, '');
+    const resolved = path.resolve(real(path.resolve(value.replace(/\//g, path.sep)))).replace(/[\\/]+$/, '');
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   return norm(a) === norm(b);
@@ -170,6 +181,21 @@ export async function runUnenroll(root: string, options: UnenrollOptions): Promi
       } else if (skill !== null) {
         lines.push(`[${skill.managed ? 'otra raíz' : 'ajeno'}] skill ${pair.skill}: ${skill.managed ? `pertenece a ${skill.repo ?? '(sin raíz)'}` : 'sin marca de AI-Hub'}; no se toca`);
       }
+    }
+  }
+
+  // installation-context-and-advisor-write D3: la skill del advisor de este proyecto, solo si su `cd` es esta raíz.
+  {
+    const dir = path.join(home, 'profiles', names.advisor, 'skills', advisorSkillName(manifest.project.id));
+    const skill = await recordedRepo(path.join(dir, 'SKILL.md'));
+    if (skill !== null && skill.managed && skill.repo !== null && sameRoot(skill.repo, root)) {
+      if (dry) {
+        lines.push(`[haría] borrar ${dir}`);
+      } else if (await fs.rm(dir, { recursive: true }).then(() => true, () => false)) {
+        lines.push(`[hecho] ${dir} borrado`);
+      }
+    } else if (skill !== null) {
+      lines.push(`[${skill.managed ? 'otra raíz' : 'ajeno'}] skill ${advisorSkillName(manifest.project.id)}: ${skill.managed ? `pertenece a ${skill.repo ?? '(sin raíz)'}` : 'sin marca de AI-Hub'}; no se toca`);
     }
   }
 

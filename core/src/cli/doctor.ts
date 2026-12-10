@@ -40,6 +40,7 @@ import { checkAgentCapabilities } from '../agents/doctor.js';
 import { checkEnvIgnored, checkEnvKeys, checkTrackerProject, checkTrackerScope, checkTrackerToken, type EnvDoctorOptions } from '../env/doctor.js';
 import { checkControl, checkControlLabels, checkControlScripts, checkControlWebhook } from '../control/doctor.js';
 import { hermesHome, resolveHermes } from '../control/hermes.js';
+import { contextHost } from '../control/onboard-step.js';
 import { controlSettings } from '../control/ledger.js';
 
 export interface DoctorCheck {
@@ -349,7 +350,12 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
         {
           const home = process.env.HERMES_HOME ?? hermesHome({ platform: process.platform, env: process.env, home: os.homedir() });
           // named-hermes-profiles 8.5: inscrito e inerte con su .env por presencia, o declarado sin perfil.
-          for (const row of await advisorDoctor(ctx.root, manifest, home, { host: os.hostname(), hermesVersion: null })) {
+          // installation-context-and-advisor-write 4.4: el nivel local se compara con la versión real de Hermes.
+          const advisorHost = contextHost(ctx);
+          const advisorHome = ctx.controlHost ? hermesHome(ctx.controlHost) : home;
+          const advisorPresent = await fs.access(path.join(advisorHome, 'profiles', profiles(manifest).advisor)).then(() => true, () => false);
+          const hermesVersion = advisorPresent ? await resolveHermes(advisorHost).then((cli) => cli.version, () => null) : null;
+          for (const row of await advisorDoctor(ctx.root, manifest, advisorHome, { host: advisorHost.hostname ?? os.hostname(), hermesVersion }, advisorHost)) {
             add(row.id, row.ok, row.detail);
           }
         }

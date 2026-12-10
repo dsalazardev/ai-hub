@@ -63,8 +63,11 @@ export interface ProjectManifest {
   /** Entrega (R-068, R-069): opt-in; sin el bloque, `apply` no crea ramas ni worktrees. */
   delivery?: { branchPrefix?: string; base?: string };
   control?: { profile?: string; approvers?: string[]; channelId?: string; ttlHours?: number; expire?: 'block' | 'notify'; pollMinutes?: number; pollJob?: string; labels?: { mode?: 'withhold' | 'unprotected' } };
-  /** Advisor (named-hermes-profiles): nombre del perfil y canal; los usuarios permitidos viven en el `.env` del perfil. */
-  advisor?: { profile?: string; channelId?: string };
+  /**
+   * Advisor (named-hermes-profiles): nombre del perfil, canal y capacidades declaradas (installation-context-and-advisor-write
+   * D7: solo `issue_create` e `issue_note`); los usuarios permitidos viven en el `.env` del perfil.
+   */
+  advisor?: { profile?: string; channelId?: string; capabilities?: Array<'issue_create' | 'issue_note'> };
   /** Modelo por destino y tier (A3); sin correspondencia, el host hereda el de la sesión. */
   agentModels?: Record<string, Record<string, string>>;
   /** Región reservada en el AGENTS.md raíz y en el de cada área (E2). */
@@ -202,6 +205,33 @@ function trackerProjectError(data: unknown): string | null {
   return result.ok ? null : `tracker.project: ${result.rule} (${PROJECT_RULE_MESSAGES[result.rule]})`;
 }
 
+/** Capacidades que el manifiesto puede declarar; `repo_read` y `execution_request` se rechazan por nombre. */
+const DECLARABLE_ADVISOR_CAPABILITIES = ['issue_create', 'issue_note'];
+const ISOLATION_ONLY_CAPABILITIES = ['repo_read', 'execution_request'];
+
+function advisorCapabilitiesError(data: unknown): string | null {
+  const advisor = typeof data === 'object' && data !== null ? (data as { advisor?: unknown }).advisor : undefined;
+  const list = typeof advisor === 'object' && advisor !== null ? (advisor as { capabilities?: unknown }).capabilities : undefined;
+  if (list === undefined) {
+    return null;
+  }
+  if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) {
+    return 'advisor.capabilities: debe ser una lista de nombres (issue_create, issue_note)';
+  }
+  for (const item of list as string[]) {
+    if (ISOLATION_ONLY_CAPABILITIES.includes(item)) {
+      return `advisor.capabilities: ${item} no se puede declarar: sigue desactivada hasta la verificación de aislamiento (2.3/2.8); solo issue_create e issue_note`;
+    }
+    if (!DECLARABLE_ADVISOR_CAPABILITIES.includes(item)) {
+      return `advisor.capabilities: ${item} no es una capacidad del advisor; solo issue_create e issue_note`;
+    }
+  }
+  if (new Set(list).size !== list.length) {
+    return 'advisor.capabilities: hay valores repetidos';
+  }
+  return null;
+}
+
 export async function validateManifestData(
   data: unknown,
   root: string = process.cwd(),
@@ -223,6 +253,11 @@ export async function validateManifestData(
   const projectError = trackerProjectError(data);
   if (projectError !== null) {
     throw new ManifestError([projectError]);
+  }
+  // installation-context-and-advisor-write D7: las capacidades no declarables se nombran antes del schema.
+  const capabilityError = advisorCapabilitiesError(data);
+  if (capabilityError !== null) {
+    throw new ManifestError([capabilityError]);
   }
   const validate = await validator();
   if (!validate(data)) {

@@ -27,7 +27,7 @@ describe('documentación de escrituras, custodia y recuperación (3.21)', () => 
       'capture_quota_full',
       'ai-hub captures release',
       'never reported as protected',
-      '0.20.0',
+      '0.21.0',
       'is not supported',
       '`ai-hub purge` deletes the whole `.ai-hub/`',
       'durable control state',
@@ -41,7 +41,7 @@ describe('documentación de escrituras, custodia y recuperación (3.21)', () => 
   it('AGENTS.md §9 resume la política y remite a SECURITY.md; el CHANGELOG lleva la matriz de versiones', async () => {
     const agents = await read('AGENTS.md');
     const nine = agents.slice(agents.indexOf('## 9.'), agents.indexOf('## 10.'));
-    for (const fact of ['core/src/writes/targets.ts', 'D-65', 'external_write_detected', '0.20.0', '`ai-hub purge`', 'Writes, custody and recovery']) {
+    for (const fact of ['core/src/writes/targets.ts', 'D-65', 'external_write_detected', '0.21.0', '`ai-hub purge`', 'Writes, custody and recovery']) {
       expect(nine, fact).toContain(fact);
     }
     const changelog = await read('CHANGELOG.md');
@@ -86,8 +86,66 @@ describe('tracker-project-path 9.1 — README: el proyecto vive en el manifiesto
     expect(readme).not.toContain('| `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_PROJECT_PATH` |');
     expect(readme).toMatch(/`GITLAB_PROJECT_PATH` en `\.ai-hub\/\.env` se sigue leyendo/);
     const update = readme.slice(readme.indexOf('## Actualización'), readme.indexOf('\n## ', readme.indexOf('## Actualización') + 1));
-    expect(update).toContain('**A 0.20.0:** la versión mínima compatible sube a 0.20.0.');
+    expect(update).toContain('**A 0.20.0:** el suelo de compatibilidad sube a 0.20.0.');
     const example = await read('core/engine/templates/env.example');
     expect(example).toContain('manifest.tracker.project');
+  });
+});
+
+describe('installation-context-and-advisor-write (1.5, 2.5, 7.3)', () => {
+  const section = (text: string, heading: string) => {
+    const start = text.indexOf(heading);
+    expect(start, heading).toBeGreaterThanOrEqual(0);
+    return text.slice(start, text.indexOf('\n### ', start + 1));
+  };
+
+  it('1.5: la raíz como dato de la instalación, el proyecto movido y bash en Windows', async () => {
+    const readme = await read('core/README.md');
+    const root = section(readme, '### La raíz es un dato de la instalación');
+    for (const fact of ['`--dir` o `AI_HUB_DIR`', 'nunca sale de un\nmensaje de Discord', 'código 2', '`project_mismatch`']) {
+      expect(root, fact).toContain(fact);
+    }
+    expect(root).toContain('**Proyecto movido.**');
+    expect(root).toMatch(/fila `root`[\s\S]*`ai-hub control enroll --yes` y\n`ai-hub advisor enroll`/);
+    expect(root).toContain('**bash en Windows.**');
+    expect(root).toMatch(/Git for Windows/);
+    expect(root).toMatch(/nunca pasan por PowerShell/);
+  });
+
+  it('2.5: un bot por host, el mismo bot en dos hosts no está soportado y no hay heartbeat (README y CHANGELOG)', async () => {
+    const bots = section(await read('core/README.md'), '### Un bot por host');
+    expect(bots).toContain('Cada host tiene su propio bot');
+    expect(bots).toContain('El mismo bot en dos hosts no está soportado');
+    expect(bots).toContain('no hay latido (heartbeat)');
+    const changelog = await read('CHANGELOG.md');
+    const current = changelog.slice(changelog.indexOf('## 0.21.0'), changelog.indexOf('\n## 0.20.0'));
+    expect(current).toContain('Un mismo bot en dos hosts');
+    expect(current).toContain('no hay latido (heartbeat)');
+  });
+
+  it('7.3: escritura del advisor, la etiqueta local y lo que no significa, el rol de GitLab, la migración y el rollback', async () => {
+    const readme = await read('core/README.md');
+    const advisor = section(readme, '### Escritura del advisor (0.21.0)');
+    for (const fact of [
+      '**Credencial propia**',
+      '`AI_HUB_TRACKER_TOKEN_<ID>`',
+      '`credential_reuse`',
+      '`manifest.advisor.capabilities`',
+      '`--accept-shared-user-risk`',
+      '**«activo, nivel local, riesgo de usuario compartido\naceptado»**',
+      'Esa etiqueta no significa aislamiento',
+      '`ai-hub advisor enroll --revoke`',
+      '**Rol mínimo en GitLab.**',
+      '**Guest**',
+      'scope `api`',
+      'https://docs.gitlab.com/user/permissions/',
+    ]) {
+      expect(advisor, fact).toContain(fact);
+    }
+    expect(advisor).not.toMatch(/nivel local[^.]*\bes aislamiento/);
+    const update = readme.slice(readme.indexOf('## Actualización'), readme.indexOf('\n## ', readme.indexOf('## Actualización') + 1));
+    expect(update).toContain('**A 0.21.0:** la versión mínima compatible sube a 0.21.0.');
+    expect(update).toMatch(/`ai-hub upgrade`[\s\S]*`ai-hub control enroll --yes`[\s\S]*`ai-hub advisor enroll` no vuelve a pedir el token/);
+    expect(update).toContain('Rollback a 0.20.0: quita `advisor.capabilities` del manifiesto, reinstala 0.20.0 y ejecuta\n`ai-hub control enroll --yes`');
   });
 });

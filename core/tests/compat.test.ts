@@ -71,8 +71,10 @@ describe('versión mínima compatible (3.26)', () => {
     const before = treeFingerprint(root);
     const result = await cliWatchingWarning(['upgrade', '--preset-only']);
     expect(result.out).toContain(compatWarning(MINIMUM));
-    // tracker-project-path 4.4: el aviso nombra el mínimo 0.20.0, tracker.project y la vuelta atrás manual.
-    expect(result.out).toContain('versión mínima compatible 0.20.0');
+    // installation-context-and-advisor-write 7.1: el aviso nombra el mínimo 0.21.0, advisor.capabilities y la vuelta
+    // atrás manual; conserva la regla de tracker.project (0.20.0).
+    expect(result.out).toContain('versión mínima compatible 0.21.0');
+    expect(result.out).toContain('advisor.capabilities no se lee por debajo de 0.21.0');
     expect(result.out).toContain('tracker.project no se lee por debajo de 0.20.0');
     expect(result.atWarning).toEqual(before);
     expect(treeFingerprint(root)).not.toEqual(before);
@@ -128,13 +130,14 @@ describe('versión mínima compatible (3.26)', () => {
   });
 });
 
-describe('mínimo 0.20.0 por tracker.project (tracker-project-path 4.4)', () => {
+describe('mínimo 0.21.0 por advisor.capabilities (installation-context-and-advisor-write 7.1); 0.20.0 por tracker.project', () => {
   const FIXTURE = path.join(__dirname, 'fixtures', 'manifest-schema-0.19.0.json');
+  const FIXTURE_020 = path.join(__dirname, 'fixtures', 'manifest-schema-0.20.0.json');
 
-  it('el mínimo es la versión del paquete que introduce tracker.project', () => {
+  it('el mínimo es la versión del paquete que introduce advisor.capabilities', () => {
     const pkg = JSON.parse(readFileSync(path.join(CORE, 'package.json'), 'utf8')) as { version: string };
     const lock = JSON.parse(readFileSync(path.join(CORE, 'package-lock.json'), 'utf8')) as { version: string; packages: Record<string, { version?: string }> };
-    expect(MINIMUM).toBe('0.20.0');
+    expect(MINIMUM).toBe('0.21.0');
     expect(pkg.version).toBe(MINIMUM);
     expect(lock.version).toBe(MINIMUM);
     expect(lock.packages[''].version).toBe(MINIMUM);
@@ -153,11 +156,24 @@ describe('mínimo 0.20.0 por tracker.project (tracker-project-path 4.4)', () => 
     expect(validate.errors?.map((error) => (error.params as { additionalProperty?: string }).additionalProperty)).toContain('project');
   });
 
+  it('el schema publicado en 0.20.0 rechaza advisor.capabilities nombrando la propiedad y acepta el advisor sin ella', () => {
+    // Fixture: schema/manifest.schema.json de `npm pack @dsalazardev/ai-hub-cli@0.20.0`, idéntico byte a byte a
+    // `git show a3e50e2:core/schema/manifest.schema.json` (comparado al crearlo).
+    const bytes = readFileSync(FIXTURE_020);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('234a5f0e1994c41ab76973e20964e53132260e84f5589fe9711cfa540e1bc02f');
+    const schema = JSON.parse(bytes.toString('utf8')) as { properties: { advisor: unknown } };
+    const ajv = new Ajv({ allErrors: true, strict: false });
+    const validate = ajv.compile(schema.properties.advisor as object);
+    expect(validate({ profile: 'pepito', channelId: '987654321098765432' })).toBe(true);
+    expect(validate({ profile: 'pepito', channelId: '987654321098765432', capabilities: ['issue_create'] })).toBe(false);
+    expect(validate.errors?.map((error) => (error.params as { additionalProperty?: string }).additionalProperty)).toContain('capabilities');
+  });
+
   it('doctor nombra el mínimo nuevo con un manifiesto que declara tracker.project', async () => {
     await seedFixture(root);
     const manifest = path.join(root, 'manifest.yaml');
     await fs.appendFile(manifest, 'tracker:\n  kind: gitlab\n  urlEnv: GITLAB_URL\n  tokenEnv: GITLAB_TOKEN\n  project: grp/demo\n');
     const check = await checkCompatibility(root);
-    expect(check.detail).toContain('versión mínima compatible 0.20.0');
+    expect(check.detail).toContain('versión mínima compatible 0.21.0');
   });
 });

@@ -1520,3 +1520,125 @@ Origen: la instalación `prueba` (0.19.0, sin git, `manifest.tracker` con `{kind
   - **Fallo previo en CI, ajeno a este change:** el run 47543014620 (main, `ed3422a`) falla en el paso `Doctor` con `[FAIL] context: contexto desactualizado; ejecuta ai-hub context`; `Test` pasó antes. La evidencia del E2E se lee en el log de `Test` aunque el job termine en rojo.
   - **WSL:** Ubuntu 26.04.1 (WSL2) sin `node` de Linux; el `npm` del PATH es `/mnt/c/nvm4w/nodejs/npm` (Windows). Camino B no ejecutado: requiere autorización para instalar Node.
   - **Estado:** 10.1 cerrada con WSL (2026-12-08): Ubuntu 26.04.1 WSL2, Node 22.23.5, copia nativa en `~/ai-hub-wsl`, `npm ci --prefix core`, `npm run ai:build`, `npx vitest run tests/tracker-project-e2e.test.ts` → 2/2 en 50,29 s. Windows Git Bash 2/2. El dueño aceptó WSL como entorno Linux porque no había run de CI; el job Linux de CI sigue sin ejecutarse y el workflow queda como camino de CI para un push futuro.
+
+## installation-context-and-advisor-write — investigación (2026-12-09)
+
+- **El control ya conoce su raíz, pero solo para un comando.** `render()` sustituye `__AI_HUB_REPO__` por la raíz con `/` (`core/src/control/enroll.ts:162-171`); la skill de control por proyecto se renderiza con ella (`enroll.ts:325`, `:582`) y su único comando es `cd '<raíz>' && npx --no-install ai-hub control apply …` (`core/engine/templates/hermes/SKILL.md:30-33`), con «Never run any other command» (`:41`). Evidencia instalada de entonces (perfiles ya borrados; no se cita como fuente): la skill de control y el script de poll llevaban la raíz. La premisa «la skill de control no expone el root» es inexacta: la expone, pero solo para `control apply`.
+- **El advisor no conoce ninguna raíz.** `materializeAdvisorProfile` copia `hermes-advisor/SOUL.md` y una sola skill `ai-hub-advisor` sin variables (`core/src/advisor/profile.ts:38-41`); la instalada en `ada-rev` es idéntica byte a byte a la plantilla. La skill no nombra ningún comando (`hermes-advisor/SKILL.md:22-30`).
+- **Las escrituras del advisor existen como biblioteca, sin comando.** `AdvisorClient` (allowlist, `ai::todo`, límites; `core/src/advisor/client.ts:45-78`; `createIssue` `:84-97`) y `createDraft`/`confirmDraft` (token ligado a hash, autor, canal y caducidad; `core/src/advisor/drafts.ts:63-72` y `:79-110`) solo se usan en `core/tests/advisor.test.ts:6-8`. Ningún comando `ai-hub advisor` los invoca (`core/src/advisor/cli.ts:27-31`: solo `enroll`).
+- **Las capacidades nunca se habilitan:** `advisorCapabilities` devuelve `enabled: []` siempre, incluso con verificación (`core/src/advisor/capabilities.ts:43-53`); el registro vive en `.ai-hub/runs/control/state/advisor-isolation.json` (`:15`).
+- **El paso del advisor solo escribe Discord:** `.env` con `controlDiscordValues` (`core/src/advisor/enroll.ts:91-119`, `core/src/control/profile-env.ts:58-70`), identidad, skill y `manifest.advisor` (`profile`, `channelId`; `core/schema/manifest.schema.json` › advisor).
+- **Límites que el diseño debe respetar:**
+  - `hermes-advisor` › Capabilities that need tool isolation (`openspec/specs/hermes-advisor/spec.md:88`) exige probar que el advisor no alcanza terminal, archivos, credenciales ni el `.env` de control. Una comprobación local no prueba eso: es el experimento 2.3/2.8 de `harden-deferred` (`openspec/changes/harden-deferred/tasks.md:8,10`), y 5.4/5.5 (`:22-23`) condicionan a él la creación de issues.
+  - `hermes-advisor` › The control profile keeps a transport-only model context (`spec.md:33`) y el runner con lanzamiento real deshabilitado (`core/src/runner/orchestrate.ts:14`) impiden que «Leon invoque Claude/runner» solo con conocer la raíz.
+  - Los borradores exigen `AI_HUB_PRIVATE_DIR` validado (`core/src/advisor/drafts.ts:53-60`, `core/src/writes/private-storage.ts`); la instalación no lo configura.
+  - El límite de ritmo de `AdvisorClient` está en memoria (`client.ts:36`, `:62-70`): por proceso CLI no limita nada.
+  - `AdvisorClient` es solo GitLab (`client.ts:72-75`).
+  - `recordedRepo` usa `'([^']*)'` (`core/src/control/unenroll.ts:57`): una raíz con `'` rompe el formato. `sameRoot` no resuelve enlaces (`unenroll.ts:62-68`).
+- **`upgrade` no toca Hermes** (`core/src/cli/maintenance.ts:270,391`): la migración pasa por `control enroll --yes` y `advisor enroll`.
+- **Multi-proyecto:** `host-profiles` ya admite N proyectos por perfil con job, script y skill por proyecto (`openspec/specs/host-profiles/spec.md:106-121`; `core/src/control/profiles.ts:83-91`). El advisor no sigue ese patrón: una skill compartida sin proyecto.
+
+### installation-context-and-advisor-write — decisiones del propietario y correcciones (2026-12-09)
+
+- **Corrección de citas:** las líneas de `advisor/client.ts`, `drafts.ts` y `enroll.ts` de la sección anterior salieron de un `cat -n` de varios archivos seguidos (numeración acumulada), no del `src`. Quedan corregidas arriba contra `src`: allowlist `client.ts:45-78`, `createIssue` `:84-97`, `writesEnabled` y ritmo `:62-70`; `drafts.ts` almacén privado `:53-60`, `createDraft` `:63-72`, `confirmDraft` `:79-110`; `runAdvisorStep` `enroll.ts:91-119`. Los perfiles instalados de ejemplo se borraron: la evidencia de raíz se cita solo en las plantillas.
+- **Shell real de Hermes en Windows (solo lectura, sin ejecutar Hermes):** el backend local de terminal resuelve el shell con `_find_bash()` (`%LOCALAPPDATA%/hermes/hermes-agent/terminal_backends/local.py:678-690`). Sin bash, lanza «No shell found. Hermes needs bash (Git for Windows on Windows)». Los comandos se lanzan por `_run_bash` (`:1545-1547`); en POSIX se usa `$SHELL` de la familia sh, o bash (`:749-757`). No hay camino a PowerShell 5.1: las skills se escriben en sh POSIX y `enroll --check` falla si el host no tiene bash. La versión del checkout no se pudo fijar sin ejecutar Hermes (`pyproject.toml` declara `0.0.0`).
+- **Decisiones del propietario:**
+  - OD-1: nivel local aceptado, con la etiqueta «activo, nivel local, riesgo de usuario compartido aceptado». Solo `issue_create` e `issue_note`, credencial propia, grant registrado y revocable. No se llama «aislamiento». Si 2.3/2.8 muestra acceso al `.env` de control, se revoca.
+  - OD-2: solo credencial propia; `credential_reuse` falla siempre ante igualdad; compartir queda fuera de 0.21.
+  - OD-3: borradores por defecto en `profiles/<advisor>/ai-hub-private/<project>/`, con `AI_HUB_PRIVATE_DIR` como override opcional; siempre validado.
+  - OD-4: el mismo bot en dos PCs no se soporta (documentado); en el mismo host se rechaza el token duplicado entre perfiles (`tokenOwner`).
+  - OD-5: el control es transporte y el runner/Claude es el ejecutor, en un change aparte después de 2.6.
+  - OD-6: solo GitLab, sin fallback silencioso.
+- **harden-deferred 5.4/5.5** siguen abiertos y condicionados a 2.3/2.8. Este change entrega un nivel local, no esas tareas.
+
+### installation-context-and-advisor-write — correcciones antes de apply (2026-12-09)
+
+- **Shell, precisado:** el `execute()` en primer plano de Hermes (`terminal_backends/environment.py:757`) llama a `_run_bash`, que usa `_find_bash` en **todas** las plataformas (`local.py:1545-1547`). Solo los procesos en segundo plano usan `_find_shell`, con un `$SHELL` de la familia sh o, si no, bash (`:748-757`). El spec y D2 exigen ahora bash también en POSIX; un `$SHELL` dash sin bash falla la fila `shell`.
+- **Versión de Hermes:** `hermes --version` = `1.0.0 (2026.9.24)`, según el propietario. Mi intento con un `HERMES_HOME` desechable no arrancó (`no dependency environment is committed for this install`), así que la cifra es la lectura del propietario, no una medición mía.
+- **Canal compartido dentro de un proyecto:** el advisor toma por defecto el canal del control (`core/src/advisor/cli.ts:56`). La guarda rechaza solo el canal de otro proyecto del mismo perfil; el control y el advisor de un mismo proyecto pueden compartirlo.
+- **Escenarios de aislamiento:** se separan «sin registro local ni 2.3/2.8» (las cuatro capacidades apagadas, inerte) y «con registro local sin 2.3/2.8» (`issue_create` e `issue_note` activas). El nivel local no se llama aislamiento; el estado inerte sí nombra la verificación pendiente («inerte hasta verificar el aislamiento»).
+- **`tracker-project-path` archivado (2026-12-09)** como `openspec/changes/archive/2026-12-09-tracker-project-path`. Deltas aplicados: +17 y ~6. Todos los requisitos del change están en `openspec/specs/`, sin cabeceras de delta.
+  - `openspec validate --specs --strict`: 12 pasan y 6 fallan, todo por avisos «Requirement text is very long» en agent-guardrails, control-onboarding, dev-cli, hermes-control, preset-system y spec-kit-pipeline.
+  - Ninguno viene de los requisitos de este change (intersección vacía).
+  - Es deuda heredada. `openspec/` no está en git, así que no hay línea base anterior con la que comparar el número.
+- **Correcciones finales (2026-12-09):**
+  - La raíz es la raíz efectiva de la instalación; `init` puede fijarla con `--dir` o `AI_HUB_DIR`. Nunca viene de un mensaje de Discord, de un argumento de la skill ni de una ruta que aporte el agente. Hay escenario nuevo «Root chosen with --dir».
+  - E29 cita `hermes --version` = `1.0.0 (2026.9.24)` como versión operativa; el `0.0.0` de `pyproject.toml` no lo es.
+  - Los 6 avisos de `validate --specs --strict` quedan como deuda heredada que no bloquea el change.
+
+### installation-context-and-advisor-write — aplicación y verificación (2026-12-09)
+
+- **Memoria (PASO 0):** no se cerró ningún proceso ajeno. Los node de 10:52–10:55 eran servidores MCP, no corridas de vitest. Solo se cerraron 3 procesos propios colgados de una corrida en primer plano de 5.5 (`npx vitest`, `vitest.mjs`, `confirm.mjs`), que usaba `spawnSync` mientras el tracker falso vivía en el mismo proceso. Corregido con `spawn` asíncrono.
+- **Suite Windows (Git Bash, Node 24.18.0, `--maxWorkers=1`, 10 lotes de un proceso de vitest cada uno, árbol sin ediciones durante la corrida):**
+
+  | Lote | Archivos | Pruebas | Omitidas | Duración |
+  |---|---|---|---|---|
+  | 00 | 11 ok | 137 ok | 0 | 260,8 s |
+  | 01 | 10 ok | 200 ok | 3 | 200,1 s |
+  | 02 | 8 ok | 180 ok | 0 | 293,0 s |
+  | 03 | 9 ok | 101 ok | 0 | 147,9 s |
+  | 04 | 11 ok | 228 ok | 1 | 385,2 s |
+  | 05 | 9 ok | 188 ok | 4 | 367,0 s |
+  | 06 | 10 ok | 114 ok | 0 | 49,5 s |
+  | 07 | 10 ok | 137 ok | 1 | 156,0 s |
+  | 08 | 10 ok | 149 ok | 0 | 437,1 s |
+  | 09 | 9 ok | 140 ok | 1 | 157,9 s |
+
+  - **Total:** 97 archivos, 1584 pruebas, 1574 aprobadas, 0 fallidas, 10 omitidas, 2454 s.
+  - **Omitidas:** todas condicionales de plataforma o entorno y ninguna de este change: `cli` POSIX, `codex-e2e` ×2 (sin `AI_HUB_CODEX_E2E`), `delivery` GitHub real opt-in, `idea-input-e2e` POSIX, `idea-input-pty` ×3, `read-policy` (enlace simbólico con EPERM sin modo desarrollador) y `writes` POSIX 700.
+  - **Primera pasada completa, antes de las correcciones:** 3 fallos reales.
+    - `ratchets` › rechazos: 28 textos nuevos de este change. Se revisaron y se aceptaron con `npm run ratchet:update -- --accept`; la línea base queda en 310.
+    - `ratchets` › código muerto: `rateAllows` sin uso. Se borró.
+    - `tracker-contract` › R-019: `advisor/checks.ts`, `capabilities.ts` y `commands.ts` comparaban `kind === 'gitlab'`. Ahora usan `advisorWritesSupported()` y `ADVISOR_WRITE_KINDS`, que viven en el adaptador `control/tracker.ts`.
+  - **Segunda pasada:** Claude Code la cortó por memoria después del lote 04 (el reaper del host, no un fallo). Los lotes 05–09 se repitieron en primer plano, uno a uno, sin cambios en el árbol; la tabla es esa pasada.
+  - **Después de la suite** se añadió la prueba 5.6 (bash → CLI real → tracker falso). `installation-context.test.ts` completo dio 66/66 en 99,7 s.
+- **Suite Linux (WSL2 Ubuntu, kernel 6.18.58.1, Node 22.23.5, GNU bash 5.3.9; copia nativa en `~/ai-hub-wsl`; `npm ci` y `build`):**
+  - 10 lotes: 97 archivos y 1585 pruebas (incluye la de 5.6), 1567 aprobadas, 11 omitidas, 1030,8 s.
+  - 7 fallos en 2 archivos, los dos del entorno de la copia:
+    - `line-endings` necesita `git ls-files`, y la copia no tenía `.git`;
+    - `speckit-real` necesita `uvx`, y `~/.local/bin` no estaba en el PATH de `bash -c`.
+  - Con `git init && git add -A` en la copia y `~/.local/bin` en el PATH, esos dos archivos dan 11/11 (138,6 s). Total efectivo: 0 fallos.
+  - `installation-context.test.ts` solo en Linux: 66/66 (44 s). Cubre `sh -n` y bash para 1.4 y draft/confirm con bash para 5.6.
+  - **No es el job de CI:** el workflow Linux de CI no se ejecutó en esta aplicación.
+- **Gates (árbol final):** `typecheck` 0, `build` 0, `manifest:build` y `manifest:check` 0, gate de dominio (`gates.test` › coupling) en verde y `openspec validate installation-context-and-advisor-write --strict` válido. `gates`, `ratchets` y `tracker-contract` dan 50/50. Una búsqueda manual de nombres de usuario, dominio y rutas de Windows en los módulos nuevos del motor no encontró coincidencias.
+- **Mediciones del release:**
+  - `npm pack --dry-run --json` de 0.21.0: 2123 entradas (+17: los 8 módulos nuevos ×2 en `dist` y `hermes-advisor/project-SKILL.md`).
+  - Install counts re-medidos con el ritual: sin cambio de cifras; `measuredAt` 2026-12-09.
+  - Fixture `tests/fixtures/manifest-schema-0.20.0.json`, sacado de `npm pack @dsalazardev/ai-hub-cli@0.20.0` e idéntico a `git show a3e50e2:core/schema/manifest.schema.json`: sha256 `234a5f0e1994c41ab76973e20964e53132260e84f5589fe9711cfa540e1bc02f`.
+- **Rol mínimo de GitLab (3.1):**
+  - Guest basta para crear issues y comentar (https://docs.gitlab.com/user/permissions/#project-planning y #projects).
+  - Las notas internas exigen Planner.
+  - El token necesita el scope `api`; `read_api` solo lee (https://docs.gitlab.com/security/tokens/access_token_scopes/).
+- **Desviaciones, documentadas y no silenciosas:**
+  - Registro local en su propio archivo, `.ai-hub/runs/control/state/advisor-local.json`, en vez de ampliar `advisor-isolation.json`.
+    - Motivo: los escritores son distintos, y `--revoke` no puede borrar el resultado de 2.3/2.8.
+    - Queda en `design.md` › D7 con nota de implementación; las pruebas usan `LOCAL_GRANT_FILE` e `ISOLATION_FILE`.
+  - El texto «inscrito, inerte hasta verificar el aislamiento» lo exige la spec (escenario «The person installs the advisor before isolation exists») y ahora sale solo con `local_missing`.
+    - El resumen fijo de `advisorSummary` se redujo a la línea del gateway, y el nivel sale de una única `levelLine`.
+    - Activo da `advisor: <perfil> (activo, nivel local, riesgo de usuario compartido aceptado: issue_create, issue_note)`; los otros estados inertes dan `inerte: <código> · <acción>`. No hay contradicción.
+  - 1.2 («control-apply sin cambios»): se actualizó una aserción de plantilla de `control-apply.test.ts:265`, porque la v=4 exige `--project __AI_HUB_PROJECT__`. Es cambio de spec, no relajación.
+  - `doctor` › `advisor:root` falla en un layout 0.20 hasta `ai-hub advisor enroll`. Es la acción de migración documentada.
+  - En `init`, la URL de la credencial del advisor sale de `urlEnv` de `.ai-hub/.env`; `init` no pregunta la URL.
+- **Auditoría de la etiqueta:** ninguna salida, README, CHANGELOG ni spec llama «aislamiento» al nivel local. La pregunta de riesgo y el README dicen «no es aislamiento» o «no significa aislamiento». La etiqueta exacta está en una sola línea del CHANGELOG para que se pueda buscar tal cual.
+- **Pendiente:**
+  - CI Linux no ejecutado; no hay run id. 8.3 se cierra con WSL2 y aceptación explícita del dueño (2026-12-10), como en `tracker-project-path` 10.1.
+  - `harden-deferred` 5.4/5.5 siguen abiertos y condicionados a 2.3/2.8.
+  - Los 6 avisos heredados de `validate --specs` (no se tocaron).
+  - Commit, push, publish y archivo, a cargo del propietario.
+
+- **Cierre de 8.3 — revisión del 2026-12-10:**
+  - Windows Git Bash (evidencia del agente): 97 archivos, 1.584 pruebas, 1.574 aprobadas, 10 omitidas, 0 fallos, 2.454 s en 10 lotes.
+  - Linux WSL2 (corrida limpia de esta revisión): Ubuntu 26.04.1, Node 22.23.5, `source ~/.nvm/nvm.sh`, `nvm use 22`, `cd ~/ai-hub-wsl/core && npm test`; 96 archivos aprobados y 1 omitido (97), 1.574 pruebas aprobadas y 11 omitidas (1.585), 0 fallos, 1.476,28 s. La copia tenía `.git` y `uvx` en PATH, así que `line-endings` y `speckit-real` ya no fallan por el entorno.
+  - Las 7 fallas anteriores de WSL eran de la copia (sin `.git` y sin `uvx` en PATH), no del change. La corrida limpia confirma 0 fallos.
+  - CI Linux no ejecutado y sin run id: el cambio sigue sin commit/push y no hay job Linux que disparar. El dueño aceptó WSL como entorno Linux para esta tarea, igual que en `tracker-project-path` 10.1.
+  - No hay skip nuevo de este change: el archivo `installation-context.test.ts` no tiene `skip`/`skipIf`; las 10/11 omitidas son las condiciones de plataforma y variables opcionales que ya existían.
+  - Con esto, 32/32 tareas del change quedan cerradas.
+
+- **Hallazgos de revisión de la implementación (no cubiertos por la suite; no bloquean 8.3, pero conviene corregir antes del release):**
+  - `credential_reuse` puede pasar si `.ai-hub/.env` existe pero no se puede leer: `core/src/advisor/checks.ts:87` usa `harnessEnv?.` y `core/src/advisor/cli.ts:302` convierte el fallo de lectura en `null`; el check no distingue "no existe" de "no se puede leer". Debería fallar cerrado y tener prueba con `.ai-hub/.env` ilegible.
+  - `no_control_path` trata un archivo gestionado ilegible como vacío: `core/src/advisor/checks.ts:112` usa `.catch(() => '')`; si `SOUL.md` o una skill no se pueden leer, el check pasa. Debería marcar el check como fallido.
+  - `profile_separate` y el cruce con otros perfiles dependen de `.env` legibles: `core/src/advisor/checks.ts:69-93` y `tokenOwner` devuelven vacío/null si el `.env` de control o de otro perfil no se puede leer; el token del advisor podría coincidir sin detectarse. Debería fallar cerrado cuando el perfil existe y su `.env` no se puede leer.
+  - `advisor draft` no valida los límites de título/descripción/nota que el cliente exige al confirmar: `core/src/advisor/commands.ts:67-79`; un título vacío o un texto demasiado largo genera un token, y al confirmar se consume el borrador y la reserva de ritmo. Debería rechazarse en `draft` y probarse.
+  - Si `createIssue` responde 2xx sin `iid`, `core/src/advisor/commands.ts:252-259` informa "la issue no se creó" aunque el tracker pudo haberla creado. Debería informar "creada sin iid" y no sugerir que no existe.
+  - `core/engine/templates/hermes-advisor/SOUL.md:11-13` conserva "nunca una escritura" y la frase siguiente exige token para crear; no es una contradicción dura, pero no nombra `draft`/`confirm` y puede hacer que el agente se autobloquee antes de ejecutar el comando confirmado. Conviene aclarar que el comando del skill del proyecto crea la issue/nota y que el advisor no escribe directamente en el tracker.
+

@@ -31,9 +31,44 @@ async function currentSection(): Promise<{ version: string; date: string; body: 
   return sectionFor(pkg.version);
 }
 
+describe('release 0.21.0 (installation-context-and-advisor-write)', () => {
+  it('bumps the package and names the root, the shell, the advisor commands, the local label, the floor, the migration and what is unsupported', async () => {
+    const section = await currentSection();
+    expect(section.version).toBe('0.21.0');
+    expect(section.date).toBe('2026-12-09');
+    for (const term of [
+      '### Added',
+      '### Changed',
+      '### Compatibility',
+      '### Migration',
+      '### Rollback',
+      '### Unsupported',
+      'project_mismatch',
+      'ai-hub advisor draft',
+      'ai-hub advisor confirm --project <id>',
+      'activo, nivel local, riesgo de usuario compartido aceptado',
+      'No es aislamiento',
+      'manifest.advisor.capabilities',
+      '--accept-shared-user-risk',
+      '--revoke',
+      'Versión mínima compatible (VMC): sube a 0.21.0',
+      'El schema de 0.20.0 rechaza `manifest.advisor.capabilities`',
+      'Un mismo bot en dos hosts',
+      'no hay latido (heartbeat)',
+      'credential_reuse',
+      'tracker github sin cliente del advisor',
+      'Git for Windows',
+    ]) {
+      expect(section.body).toContain(term);
+    }
+    expect(section.body).not.toMatch(/nivel local[^.\n]*\bes aislamiento/);
+    expect(section.body).toContain('2123 entradas');
+  });
+});
+
 describe('release 0.20.0 (tracker-project-path)', () => {
   it('bumps the package and names the project field, set-project, the flag, the fixes, the floor and the rollback', async () => {
-    const section = await currentSection();
+    const section = await sectionFor('0.20.0');
     expect(section.version).toBe('0.20.0');
     expect(section.date).toBe('2026-12-07');
     for (const term of [

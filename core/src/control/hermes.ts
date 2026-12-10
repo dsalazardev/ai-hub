@@ -34,6 +34,8 @@ export interface ResolverHost {
   probeWebhook?: (port: number) => Promise<'listening' | 'refused' | 'foreign' | 'timeout'>;
   /** Espera máxima, en ms, a que el listener responda tras un reinicio (por defecto 30 000). */
   webhookWaitMs?: number;
+  /** Nombre del host para el registro del nivel local del advisor (por defecto `os.hostname()`); las pruebas lo fijan. */
+  hostname?: string;
 }
 
 export interface HermesCli {

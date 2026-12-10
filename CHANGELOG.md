@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.21.0 — installation-context-and-advisor-write (2026-12-09)
+
+### Added
+
+- La raíz del proyecto es un dato de la instalación: se guarda canónica (ruta real, absoluta, `/`, sin separador final)
+  solo en las skills por proyecto y en el script del poll; nunca sale de Discord ni de un argumento de la skill. Una
+  raíz con comilla simple, salto de línea o carácter de control sale 2 antes de escribir en Hermes.
+- Filas `root` y `shell` en `ai-hub control enroll --check` y `ai-hub advisor enroll --check` (y `advisor:root` en
+  `doctor`): un proyecto movido se nombra con la raíz vieja y `ai-hub control enroll --yes`; sin bash (Git for Windows
+  en Windows, `bash` en el `PATH` en POSIX) la fila falla.
+- Skill del advisor por proyecto (`ai-hub-advisor-<proyecto>`) con dos comandos: `ai-hub advisor draft` y
+  `ai-hub advisor confirm --project <id>`. El borrador se liga a contenido, autor, canal y caducidad, con un token de 10
+  caracteres, una hora y un solo uso; la issue lleva `ai::todo` y una nota de origen. Límite de 10 escrituras por hora
+  y proyecto, compartido entre procesos. Los borradores viven en
+  `<hermes>/profiles/<advisor>/ai-hub-private/<proyecto>/` (o bajo `AI_HUB_PRIVATE_DIR`), nunca en el repositorio.
+- Nivel local del advisor: con credencial propia (`AI_HUB_TRACKER_URL_<ID>`, `AI_HUB_TRACKER_TOKEN_<ID>` en el `.env`
+  del advisor), capacidades declaradas en `manifest.advisor.capabilities` (`issue_create`, `issue_note`), los checks
+  locales en verde y la aceptación del riesgo de usuario compartido, el advisor queda
+  **«activo, nivel local, riesgo de usuario compartido aceptado»**. No es aislamiento: `repo_read` y `execution_request` siguen desactivadas hasta
+  2.3/2.8. `ai-hub advisor enroll --revoke` borra el registro; un resultado 2.3/2.8 con acceso al `.env` de control lo
+  anula.
+- `ai-hub advisor enroll`: `--tracker-token-stdin`, `--tracker-url`, `--capabilities`, `--accept-shared-user-risk`,
+  `--revoke` y `--check --online` (`credential_online`). El paso de control de `init` ofrece las tres preguntas,
+  saltables, después del token del advisor, y el resumen dice activo con sus capacidades o inerte con la primera
+  condición que falta.
+
+### Changed
+
+- La skill de control sube a v=4 y pasa `--project <id>`: `ai-hub control apply` sale 2 con `project_mismatch` si la
+  carpeta contiene otro proyecto. La skill compartida `ai-hub-advisor` sube a v=2 sin comandos. Las skills gestionadas
+  se sustituyen con copia previa; las ajenas se nombran y no se tocan.
+- `control enroll` y `advisor enroll` rechazan, antes de escribir, el canal que ya atiende otro proyecto del mismo
+  perfil y el mismo id de proyecto desde otra raíz (con `ai-hub control unenroll --yes`). El control y el advisor del
+  mismo proyecto pueden compartir canal.
+- `ai-hub control unenroll --yes` retira también la skill del advisor de este proyecto si su `cd` es esta raíz.
+
+### Compatibility
+
+- Versión mínima compatible (VMC): sube a 0.21.0. El schema de 0.20.0 rechaza `manifest.advisor.capabilities`
+  (`additionalProperties: false`); un manifiesto sin `capabilities` sigue legible por 0.20.0.
+
+### Migration
+
+Desde 0.20.0, sin editar nada a mano: `ai-hub upgrade` (no toca `.ai-hub/.env`), `ai-hub control enroll --yes` (skill
+v=4 con copia; bot, `.env` y cron intactos) y `ai-hub advisor enroll` (no vuelve a pedir el token de Discord de un bot
+existente). Comprueba con `ai-hub advisor enroll --check` y `ai-hub doctor`. Proyecto movido: los dos `enroll` desde
+la raíz nueva.
+
+### Rollback
+
+A 0.20.0: quita `advisor.capabilities` del manifiesto, reinstala 0.20.0 y ejecuta `ai-hub control enroll --yes`. Las
+claves y la skill del advisor quedan sin uso.
+
+### Unsupported
+
+- Un mismo bot en dos hosts: cada host tiene su propio bot; no hay latido (heartbeat) entre hosts. El mismo token en
+  dos perfiles del mismo host se rechaza nombrando el perfil dueño.
+- Credencial compartida entre el advisor y el proyecto: `credential_reuse` deja el advisor inerte.
+- Escrituras del advisor con un tracker GitHub: se informa `tracker github sin cliente del advisor`, sin fallback.
+
+### Cifras medidas
+
+Re-medidas con el CLI compilado del árbol de 0.21.0 en copias temporales (`--no-speckit`), idénticas a 0.20.0:
+
+| Instalación | Entradas de `sync.lock.json` |
+|---|---|
+| `init --yes` (`generic-ts`, full) | 6.872 |
+| `init --yes --preset-only` | 66 |
+| `init --yes --exclude rule:skill-quality` | 6.852 |
+| `init --yes --preset angular-express` | 6.887 |
+
+262 skills de proyecto + 17 comandos Spec Kit, 40 agentes y 5 destinos.
+
+### Empaquetado
+
+- `npm pack --dry-run` de 0.21.0: **2123 entradas** (+17: `advisor/{checks,commands,credential,rate,storage}` y
+  `control/{root,shell,skill-guard}` × 2 en `dist`, y la plantilla `hermes-advisor/project-SKILL.md`).
+
 ## 0.20.0 — tracker-project-path (2026-12-07)
 
 ### Added

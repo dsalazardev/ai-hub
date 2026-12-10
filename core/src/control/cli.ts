@@ -24,7 +24,7 @@ export const CONTROL_USAGE = [
   TICK_USAGE,
   '     ai-hub control decide (--online | --labels-from <archivo>) [--issue <iid>] [--format discord|json] [--limit N] [--ref <rama>]',
   '     ai-hub control ingest [--format discord|json]   (payload de GitLab por stdin)',
-  '     ai-hub control apply (--reply "<texto>" | -- aprobar|rechazar|detalle <iid> …) --approver <id-discord> [--ref <rama>]',
+  '     ai-hub control apply (--reply "<texto>" | -- aprobar|rechazar|detalle <iid> …) --approver <id-discord> [--project <id>] [--ref <rama>]',
   '     ai-hub control apply --preapproved',
   '     ai-hub control expire',
   '     ai-hub control poll [--probe | --reset-health]',
@@ -160,6 +160,15 @@ async function cmdIngest(args: ParsedArgs, ctx: CliContext): Promise<number> {
   }
 }
 
+/** `project.id` del manifiesto de la raíz, o `null` si no se puede leer. */
+async function projectIdAt(root: string): Promise<string | null> {
+  const { loadManifestContext } = await import('../manifest/manifest.js');
+  return loadManifestContext(root).then(
+    (context) => context.manifest.project.id,
+    () => null,
+  );
+}
+
 function emit(outcome: ApplyOutcome, ctx: CliContext): number {
   for (const line of outcome.lines) {
     (outcome.code === 0 ? ctx.io.out : ctx.io.err)(line);
@@ -178,6 +187,18 @@ async function cmdApply(args: ParsedArgs, ctx: CliContext): Promise<number> {
       '--verify-message no está disponible: el endpoint de Discord para releer el mensaje no está verificado (PENDIENTE). La aprobación se valida con la gramática, el hash de la decisión y manifest.control.approvers.',
     );
     return 2;
+  }
+  // installation-context-and-advisor-write D4: la skill v=4 fija su proyecto; otra instalación en esa carpeta falla
+  // cerrada antes de leer el estado, el tracker o la respuesta.
+  const project = flagString(args, 'project');
+  if (project !== null) {
+    const current = await projectIdAt(ctx.root);
+    if (current !== project) {
+      ctx.io.err(
+        `project_mismatch: la skill es del proyecto ${project} y ${ctx.root} contiene ${current ?? '(sin manifest.yaml legible)'}; no se lee ni se escribe nada. Vuelve a inscribir el control desde la carpeta del proyecto (ai-hub control enroll --yes)`,
+      );
+      return 2;
+    }
   }
   const ref = flagString(args, 'ref');
   const options = {

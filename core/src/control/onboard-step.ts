@@ -24,6 +24,9 @@ import { DEFAULT_TTL_HOURS } from './ledger.js';
 import { RETAKE_ACTION, RETAKE_PROVIDE, type IntegrationReport } from '../cli/integrations.js';
 import type { ConnectOutcome } from './onboard.js';
 import { ADVISOR_ACTION, advisorPending, runAdvisorStep, writeManifestAdvisor, type AdvisorAnswers } from '../advisor/enroll.js';
+import { DECLARABLE_CAPABILITIES, levelLine, summaryText, type DeclarableCapability } from '../advisor/capabilities.js';
+import { advisorWriteAccess, RISK_QUESTION } from '../advisor/cli.js';
+import { installationRoot } from './root.js';
 
 /** Resultado de un paso de control: su código (API del paso) y el informe de integración para `init`. */
 export interface StepResult {
@@ -279,6 +282,17 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     advisorToken = reply;
     break;
   }
+  // a'') Acceso de escritura del advisor (control-onboarding › The advisor write access is offered after the advisor
+  // token): credencial propia, capacidades y riesgo, cada una saltable. No entra en el plan ni en el informe de control.
+  let advisorWrite: AdvisorWriteAnswers | null = null;
+  if (advisorToken !== null) {
+    const access = await askAdvisorWrite(prompts, advisor, manifest?.project.id ?? null);
+    if (access === 'cancelled') {
+      ctx.io.out(CANCELLED);
+      return CANCELLED_RESULT;
+    }
+    advisorWrite = access;
+  }
   // b) Canal: id numérico o nombre; el bot tiene que verlo.
   let channelId = '';
   let channelName: string | null = null;
@@ -370,8 +384,46 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
   for (const line of outcome.lines) {
     (outcome.code === 0 ? ctx.io.out : ctx.io.err)(line);
   }
-  const advisorReport = await advisorAfterControl(ctx, outcome.code, advisor, advisorToken === null ? null : { profile: advisor, token: advisorToken, approver, channelId }, { host, hermes: hermesPath });
+  const advisorReport = await advisorAfterControl(ctx, outcome.code, advisor, advisorToken === null ? null : { profile: advisor, token: advisorToken, approver, channelId }, { host, hermes: hermesPath }, advisorWrite);
   return { code: outcome.code, report: connectReport(outcome, unvalidated), advisor: advisorReport };
+}
+
+/** Respuestas del acceso de escritura del advisor recogidas en `init` (vacías = el advisor queda inerte). */
+export interface AdvisorWriteAnswers {
+  trackerToken: string | null;
+  capabilities: DeclarableCapability[] | null;
+  risk: boolean;
+}
+
+/** Las tres preguntas opcionales; vacío en la credencial salta las otras dos. */
+async function askAdvisorWrite(prompts: AssistantPrompts, advisor: string, projectId: string | null): Promise<AdvisorWriteAnswers | 'cancelled'> {
+  const skipped: AdvisorWriteAnswers = { trackerToken: null, capabilities: null, risk: false };
+  if (!prompts.password) {
+    return skipped;
+  }
+  const token = await prompts.password(
+    `Token del tracker para el advisor ${advisor}${projectId ? ` en ${projectId}` : ''}: propio, distinto del token del proyecto; permite crear issues y notas tras confirmación (vacío = saltar; el advisor queda inerte; no se mostrará)`,
+  );
+  if (token === null) {
+    return 'cancelled';
+  }
+  if (token.trim() === '') {
+    return skipped;
+  }
+  const chosen = await prompts.multiselect(
+    'Capacidades del advisor (vacío = ninguna)',
+    DECLARABLE_CAPABILITIES.map((value) => ({ value, label: value === 'issue_create' ? 'issue_create: crear issues con ai::todo tras confirmación' : 'issue_note: añadir notas tras confirmación' })),
+    [...DECLARABLE_CAPABILITIES],
+  );
+  if (chosen === null) {
+    return 'cancelled';
+  }
+  const capabilities = DECLARABLE_CAPABILITIES.filter((value) => chosen.includes(value));
+  const risk = capabilities.length > 0 ? await prompts.confirm(RISK_QUESTION) : false;
+  if (risk === null) {
+    return 'cancelled';
+  }
+  return { trackerToken: token.trim(), capabilities, risk };
 }
 
 /** Pregunta del token del advisor: enmascarada; vacío lo deja pendiente. */
@@ -389,6 +441,7 @@ async function advisorAfterControl(
   advisorProfile: string,
   answers: AdvisorAnswers | null,
   options: { host: ResolverHost; hermes?: string },
+  write: AdvisorWriteAnswers | null = null,
 ): Promise<IntegrationReport> {
   if (controlCode !== 0) {
     if (answers === null) {
@@ -411,19 +464,67 @@ async function advisorAfterControl(
     }
     report = outcome.report;
   }
+  let level: string | null = null;
+  if (answers !== null && report.state === 'completada') {
+    level = await advisorLevelAfterInit(ctx, answers, options, write);
+  }
   // 6.3 (host-profiles › The installation is explainable): una línea con los dos perfiles, sus rutas, el job y el script
   // de este proyecto, el estado del advisor y lo pendiente.
   const manifest = await loadManifestContext(ctx.root).then((context) => context.manifest, () => null);
   if (manifest !== null) {
-    ctx.io.out(installSummary(hermesHome(options.host), { control: profiles(manifest).control, advisor: advisorProfile }, projectHostNames(profiles(manifest).control, manifest.project.id, manifest.control?.pollJob), report));
+    ctx.io.out(installSummary(hermesHome(options.host), { control: profiles(manifest).control, advisor: advisorProfile }, projectHostNames(profiles(manifest).control, manifest.project.id, manifest.control?.pollJob), report, level));
   }
   return report;
 }
 
+/**
+ * Skill del proyecto, acceso de escritura y nivel del advisor tras inscribirlo en `init` (control-onboarding › The
+ * installation summary states whether the advisor is active or inert). Devuelve el texto del resumen; un fallo deja el
+ * advisor inerte con su causa y nunca cambia el informe de control.
+ */
+async function advisorLevelAfterInit(
+  ctx: CliContext,
+  answers: AdvisorAnswers,
+  options: { host: ResolverHost; hermes?: string },
+  write: AdvisorWriteAnswers | null,
+): Promise<string> {
+  try {
+    const manifest = (await loadManifestContext(ctx.root)).manifest;
+    const canonical = await installationRoot(ctx.root);
+    if (!canonical.ok) {
+      ctx.io.err(`advisor: ${canonical.message}`);
+      return 'inerte: root_unquotable · mueve el proyecto';
+    }
+    const cli = await resolveHermes(options.host, options.hermes);
+    const outcome = await advisorWriteAccess(ctx, {
+      manifest,
+      profile: answers.profile,
+      home: hermesHome(options.host),
+      root: canonical.root,
+      channelId: answers.channelId,
+      cli,
+      host: options.host,
+      prompts: undefined,
+      trackerToken: write?.trackerToken ?? null,
+      capabilities: write?.capabilities ?? null,
+      riskFlag: write?.risk === true,
+      url: null,
+    });
+    if (typeof outcome === 'number') {
+      return `inerte: credential_missing · ${ADVISOR_ACTION}`;
+    }
+    ctx.io.out(levelLine(answers.profile, outcome.report));
+    return summaryText(outcome.report);
+  } catch (error) {
+    ctx.io.err(`advisor: el acceso de escritura no se configuró (${(error instanceof Error ? error.message : String(error)).split('\n')[0]}); queda inerte · ${ADVISOR_ACTION}`);
+    return `inerte · ${ADVISOR_ACTION}`;
+  }
+}
+
 /** Resumen de la instalación: `control … · advisor … · job … · script … · pendiente: …` (sin ningún valor secreto). */
-export function installSummary(home: string, names: ProfileNames, host: Pick<ProjectHostNames, 'job' | 'script'>, advisor: IntegrationReport): string {
+export function installSummary(home: string, names: ProfileNames, host: Pick<ProjectHostNames, 'job' | 'script'>, advisor: IntegrationReport, level: string | null = null): string {
   const state =
-    advisor.state === 'completada' ? 'inerte hasta verificar el aislamiento' : advisor.state === 'fallida' ? `fallido en ${advisor.stage ?? 'advisor'}` : 'pendiente';
+    advisor.state === 'completada' ? (level ?? 'inerte') : advisor.state === 'fallida' ? `fallido en ${advisor.stage ?? 'advisor'}` : 'pendiente';
   const pending = advisor.state === 'completada' ? 'ninguno' : `advisor (${ADVISOR_ACTION})`;
   return `instalación: control ${names.control} (${path.join(home, 'profiles', names.control)}) · advisor ${names.advisor} (${path.join(home, 'profiles', names.advisor)}; ${state}) · job ${host.job} · script ${host.script} · pendiente: ${pending}`;
 }

@@ -22,7 +22,8 @@ export interface Draft {
   author: string;
   channel: string;
   expiresAt: string;
-  token: string;
+  /** SHA-256 del token: el token en claro solo se muestra a la persona, nunca se guarda. */
+  tokenHash: string;
   used: boolean;
 }
 
@@ -50,7 +51,20 @@ function tokenFor(id: string, contentHash: string, author: string, channel: stri
   return token;
 }
 
-async function draftsDir(root: string, host?: PrivateStorageHost): Promise<string> {
+/** Carpeta de borradores: la que fija quien llama (advisor, D10) o la del almacenamiento privado del host. */
+export interface DraftsLocation {
+  dir?: string;
+  host?: PrivateStorageHost;
+}
+
+async function draftsDir(root: string, where: DraftsLocation | PrivateStorageHost = {}): Promise<string> {
+  // Compatibilidad: un host del almacenamiento privado sigue aceptándose como tercer argumento.
+  const location: DraftsLocation = 'platform' in where ? { host: where } : where;
+  if (location.dir !== undefined) {
+    await fs.mkdir(location.dir, { recursive: true, mode: 0o700 });
+    return location.dir;
+  }
+  const host = location.host;
   const storage = await resolvePrivateStorage(root, host);
   if (!storage.ok) {
     throw new DraftError('private_storage', `sin almacenamiento privado validado no se guardan borradores (${storage.reason}): ${storage.detail}`);
@@ -60,30 +74,40 @@ async function draftsDir(root: string, host?: PrivateStorageHost): Promise<strin
   return dir;
 }
 
-export async function createDraft(root: string, input: { content: string; author: string; channel: string; now?: Date }, host?: PrivateStorageHost): Promise<Draft> {
+export async function createDraft(root: string, input: { content: string; author: string; channel: string; now?: Date }, location: DraftsLocation | PrivateStorageHost = {}): Promise<Draft & { token: string }> {
   const now = input.now ?? new Date();
   const id = randomBytes(8).toString('hex');
   const contentHash = sha256(input.content);
   const expiresAt = new Date(now.getTime() + DRAFT_TTL_MS).toISOString();
-  const draft: Draft = { v: 1, id, contentHash, author: input.author, channel: input.channel, expiresAt, token: tokenFor(id, contentHash, input.author, input.channel, expiresAt), used: false };
-  const dir = await draftsDir(root, host);
+  const token = tokenFor(id, contentHash, input.author, input.channel, expiresAt);
+  const draft: Draft = { v: 1, id, contentHash, author: input.author, channel: input.channel, expiresAt, tokenHash: sha256(`ai-hub-draft-token\n${token}`), used: false };
+  const dir = await draftsDir(root, location);
   // El borrador guarda solo el hash del contenido: el texto vive en el mensaje de Discord, no en disco.
   await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify(draft), { flag: 'wx', mode: 0o600 });
-  return draft;
+  return { ...draft, token };
 }
 
 /**
  * Confirma un borrador con su token: mismo autor, mismo canal, sin caducar, sin usar y con el mismo contenido.
  * Lo marca usado antes de devolverlo (una sola vez).
  */
-export async function confirmDraft(root: string, input: { token: string; author: string; channel: string; content: string; now?: Date }, host?: PrivateStorageHost): Promise<Draft> {
-  const dir = await draftsDir(root, host);
+export async function confirmDraft(root: string, input: { token: string; author: string; channel: string; content: string; now?: Date }, location: DraftsLocation | PrivateStorageHost = {}): Promise<Draft> {
+  const dir = await draftsDir(root, location);
+  const tokenHash = sha256(`ai-hub-draft-token\n${input.token.trim().toUpperCase()}`);
   const now = input.now ?? new Date();
   for (const name of await fs.readdir(dir)) {
+    if (!name.endsWith('.json')) {
+      continue;
+    }
     const file = path.join(dir, name);
     const raw = await fs.readFile(file, 'utf8');
-    const draft = JSON.parse(raw) as Draft;
-    if (draft.token !== input.token.trim().toUpperCase()) {
+    let draft: Draft;
+    try {
+      draft = JSON.parse(raw) as Draft;
+    } catch {
+      continue;
+    }
+    if (draft.tokenHash !== tokenHash) {
       continue;
     }
     if (draft.used) {

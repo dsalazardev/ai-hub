@@ -20,9 +20,19 @@
     "template": "el manifiesto MCP heredado no es un objeto YAML"
   },
   {
+    "file": "advisor/capabilities.ts",
+    "emitter": "throw Error",
+    "template": "{}: escritura detenida ({}): {}"
+  },
+  {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
-    "template": "--discord-token no se admite: el token del bot se lee solo de la entrada estándar con --discord-token-stdin"
+    "template": "--discord-token y --tracker-token no se admiten: los tokens se leen solo de la entrada estándar (--discord-token-stdin, --tracker-token-stdin) o de una entrada enmascarada"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "[FAIL] {}: {}"
   },
   {
     "file": "advisor/cli.ts",
@@ -37,6 +47,26 @@
   {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
+    "template": "advisor: {} estaba desactualizada; se sustituyó con copia previa"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: {} no lleva la marca de AI-Hub: es tuya y no se toca (el advisor queda inerte con skill_current)"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: {}; no se escribió nada"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: el perfil {} ya tiene su bot; el token recibido no lo reemplaza"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
     "template": "advisor: ese token es el bot del perfil \"{}\"; el advisor {} necesita su propio bot (no se escribió nada)"
   },
   {
@@ -47,12 +77,22 @@
   {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
+    "template": "advisor: falta una URL http(s) del tracker para {} (--tracker-url <url>); no se guardó la credencial"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
     "template": "advisor: sin terminal, el token entra solo con --discord-token-stdin; no se escribió nada {}"
   },
   {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
     "template": "advisor: sin token no se crea el advisor; no se escribió nada"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "throw Error",
+    "template": "manifest.yaml {}; no se pueden declarar las capacidades"
   },
   {
     "file": "advisor/client.ts",
@@ -72,7 +112,12 @@
   {
     "file": "advisor/client.ts",
     "emitter": "throw AdvisorClientError",
-    "template": "las escrituras del advisor están desactivadas hasta verificar el aislamiento del perfil; no se envía"
+    "template": "el tracker respondió {} a {} {}"
+  },
+  {
+    "file": "advisor/client.ts",
+    "emitter": "throw AdvisorClientError",
+    "template": "las escrituras del advisor están desactivadas en este host (capacidad no activa); no se envía"
   },
   {
     "file": "advisor/client.ts",
@@ -88,6 +133,56 @@
     "file": "advisor/client.ts",
     "emitter": "throw AdvisorClientError",
     "template": "título (1–{}) o descripción (≤ {}) fuera de límites"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "author_not_allowed: el autor {} no está en la allowlist del advisor {}; no se guarda nada"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "capability_disabled: {} desactivada ({}); no se envía nada y el borrador sigue sin usar"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "channel_not_allowed: el canal {} no está en la allowlist del advisor {}; no se guarda nada"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "draft_invalid: {}; no se guarda nada"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "origin_note_failed: la issue #{} se creó en {} con ai::todo, pero falta su nota de origen ({}); no se crea otra issue"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "project_mismatch: la skill es del proyecto {} y {} contiene {}; no se escribe nada. Vuelve a inscribir el advisor desde la carpeta del proyecto (ai-hub advisor enroll)"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "rate_limited: el advisor ya hizo 10 escrituras en la última hora en {}; no se envía nada y el borrador sigue sin usar"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "tracker_error: la issue no se creó ({}); el borrador quedó consumido: pide uno nuevo"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "tracker_error: la nota en #{} no se creó ({}); el borrador quedó consumido: pide uno nuevo"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "throw Error",
+    "template": "respuesta sin iid"
   },
   {
     "file": "advisor/drafts.ts",
@@ -128,6 +223,16 @@
     "file": "advisor/enroll.ts",
     "emitter": "throw Error",
     "template": "manifest.yaml {}; no se puede declarar manifest.advisor"
+  },
+  {
+    "file": "advisor/rate.ts",
+    "emitter": "throw Error",
+    "template": "{}: escritura detenida ({}): {}"
+  },
+  {
+    "file": "advisor/storage.ts",
+    "emitter": "throw DraftError",
+    "template": "{}; no se guarda ningún borrador"
   },
   {
     "file": "ci/templates.ts",
@@ -720,6 +825,11 @@
     "template": "[ai-hub] registro de decisiones detenido: {}"
   },
   {
+    "file": "control/cli.ts",
+    "emitter": "io.err",
+    "template": "project_mismatch: la skill es del proyecto {} y {} contiene {}; no se lee ni se escribe nada. Vuelve a inscribir el control desde la carpeta del proyecto (ai-hub control enroll --yes)"
+  },
+  {
     "file": "control/decide.ts",
     "emitter": "throw ControlConfigError",
     "template": "el plano de control necesita manifest.control (aprobadores, ttlHours, expire)"
@@ -727,7 +837,17 @@
   {
     "file": "control/enroll.ts",
     "emitter": "return code 1",
+    "template": "[FAIL] {}"
+  },
+  {
+    "file": "control/enroll.ts",
+    "emitter": "return code 1",
     "template": "[FAIL] colisión de token de bot: {} comparte DISCORD_BOT_TOKEN con el perfil \"{}\"; no se escribe nada"
+  },
+  {
+    "file": "control/enroll.ts",
+    "emitter": "return code 2",
+    "template": "[FAIL] {}"
   },
   {
     "file": "control/grants.ts",
@@ -768,6 +888,16 @@
     "file": "control/onboard-step.ts",
     "emitter": "io.err",
     "template": "--discord-token-stdin: la entrada estándar está vacía; no se escribió nada"
+  },
+  {
+    "file": "control/onboard-step.ts",
+    "emitter": "io.err",
+    "template": "advisor: {}"
+  },
+  {
+    "file": "control/onboard-step.ts",
+    "emitter": "io.err",
+    "template": "advisor: el acceso de escritura no se configuró ({}); queda inerte · {}"
   },
   {
     "file": "control/onboard-step.ts",

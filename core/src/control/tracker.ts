@@ -953,3 +953,13 @@ export const TRACKER_DESCRIPTORS: Readonly<Record<TrackerKind, TrackerDescriptor
 export function trackerDescriptor(kind: TrackerKind | undefined): TrackerDescriptor {
   return TRACKER_DESCRIPTORS[kind ?? 'gitlab'];
 }
+
+/**
+ * Tipos de tracker con cliente de escritura del advisor (installation-context-and-advisor-write OD-6): solo GitLab.
+ * Fuera de este adaptador nadie compara `tracker.kind` con un nombre de producto (R-019).
+ */
+export const ADVISOR_WRITE_KINDS: readonly TrackerKind[] = ['gitlab'];
+
+export function advisorWritesSupported(kind: TrackerKind | undefined): kind is TrackerKind {
+  return kind !== undefined && ADVISOR_WRITE_KINDS.includes(kind);
+}
