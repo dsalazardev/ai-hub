@@ -1,7 +1,7 @@
 ---
 name: ai-hub-advisor
 description: Answers questions about AI-Hub projects from read-only evidence with citations. Use for questions in an advisor channel; never for aprobar, rechazar or detalle. To create an issue or a note, use the project skill of that channel.
-version: 2.0.0
+version: 2.1.0
 metadata:
   hermes:
     tags: [ai-hub, advisor, discord]
@@ -22,7 +22,8 @@ channel).
 ## Procedure
 
 1. Find the project skill of the channel the message came from: `ai-hub-advisor-<project>`. Each project on this
-   profile has its own skill, with its own folder and channel.
+   profile has its own skill, with its own folder and channel. A thread whose parent is a project channel belongs to
+   that channel and to its project skill.
 2. Answer from the evidence you are allowed to read, and cite every claim: `path:line` for code and documents,
    `#<iid>` for tracker items. A claim you cannot cite is not an answer: say that you do not know.
 3. If the request is to create an issue or a note, follow the project skill of that channel. If the channel has no

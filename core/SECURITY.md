@@ -139,6 +139,20 @@ exactly what the person types, and nothing else writes a credential:
 | `GITLAB_TOKEN` (with `GITLAB_URL`) | The tracker step of the interactive assistant (`interactive-onboarding`) | The person at the terminal, accepting the step and typing the token in a masked prompt | `.ai-hub/.env` of the project, with owner-only mode where supported; an existing file is never overwritten | `.ai-hub/.env` is ignored by git from `init` and excluded from snapshots | Never printed nor logged; `doctor` checks presence only, and `doctor --online` shows a redacted identity |
 | `DISCORD_BOT_TOKEN` (with `DISCORD_ALLOWED_USERS`, `DISCORD_ALLOWED_CHANNELS`, `DISCORD_HOME_CHANNEL`) | The control step of `init` (`control-onboarding`): interactive, or `--connect-hermes` with `--discord-token-stdin` | The person, accepting the step and typing the token (masked prompt) or piping it on standard input; never as a flag value | `.env` of the Hermes control profile, `hermes-control` by default (outside the repository), atomic write with owner-only mode where supported | Outside the repository; never in `.ai-hub/.env`, `manifest.yaml`, the plan or git | Never printed nor logged; Hermes output shown on a failure is redacted (profile values, the typed token, secret lines, URL credentials) |
 
+**Behaviour keys are not credentials.** Besides the credentials above, the package writes to a Hermes profile `.env`
+only keys from a closed allowlist of behaviour keys, enforced in code (`core/src/advisor/threads.ts`). Today it holds
+one key, `DISCORD_NO_THREAD_CHANNELS`, written to the advisor profile `.env` by `ai-hub advisor enroll` and the control
+step of `init`, so that an @mention in the advisor channel is answered in the channel instead of a new thread:
+
+- its value holds only numeric channel ids, comma separated; never a token, a user name or a `#channel` name;
+- it is merged by key through the `hermes-profile-env` target: the union with the existing ids, without duplicates;
+  a second run with the same channel leaves the file byte for byte, and every other key is kept;
+- a new or inherited value with anything that is not a numeric id makes the step fail before any write, naming the
+  key and the profile and never printing the value; the person cleans the key and enrolls again;
+- the package never writes `discord.auto_thread` nor any other key of the profile `config.yaml`, and never restarts
+  the gateway: only new @mentions stop opening threads, existing threads do not change, and the person restarts the
+  gateway of the profile.
+
 Platform notes:
 
 - **Windows.** Owner-only mode (`0600`) is applied where the platform supports it; on Windows it does not change

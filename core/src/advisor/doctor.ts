@@ -10,7 +10,9 @@ import { ACTIVE_LABEL, advisorCapabilities, statusText } from './capabilities.js
 import { ADVISOR_KEYS } from './cli.js';
 import { advisorCredential, credentialKeys } from './credential.js';
 import { ADVISOR_ACTION } from './enroll.js';
-import { advisorProjectSkillFile } from './profile.js';
+import { advisorProjectSkillFile, renderAdvisorProjectSkill } from './profile.js';
+import { scriptState } from '../control/scripts.js';
+import { mergeBehaviourKey, noThreadNote, NO_THREAD_KEY } from './threads.js';
 
 /**
  * Filas de `doctor` para el advisor (named-hermes-profiles 8.5; installation-context-and-advisor-write 4.4):
@@ -20,6 +22,10 @@ import { advisorProjectSkillFile } from './profile.js';
  * - declarado en `manifest.advisor` sin perfil: falla nombrando `ai-hub advisor enroll`;
  * - ni declarado ni inscrito: nada.
  * Nunca imprime un valor del `.env`, solo si la clave tiene valor.
+ *
+ * advisor-activation-and-threads: `advisor:skill` compara en vivo la skill del proyecto con el render (D4: aviso si
+ * está editada o sin marca; FAIL solo si falta o no se puede renderizar; nunca escribe) y `advisor:threads` informa la
+ * clave sin hilos (D2/D3) y el reinicio del gateway, que hace la persona.
  */
 export interface AdvisorDoctorRow {
   id: string;
@@ -73,9 +79,48 @@ export async function advisorDoctor(
   } else {
     rows.push({ id: 'advisor:root', ok: false, detail: `root: la skill registra ${recorded.repo ?? '(sin raíz)'} y la raíz actual es ${canonical.ok ? canonical.root : root} · ${ADVISOR_ACTION}` });
   }
+  rows.push(await skillRow(skillFile, canonical.ok ? canonical.root : null, manifest));
+  rows.push(threadsRow(env, profile, manifest));
   if (shellHost !== undefined) {
     const shell = await shellRow(shellHost);
     rows.push({ id: 'advisor:shell', ok: shell.ok, detail: shell.line });
   }
   return rows;
+}
+
+/** Canal del advisor, como en `advisor enroll`: el declarado o, en su defecto, el del control. */
+function advisorChannel(manifest: ProjectManifest): string | undefined {
+  return manifest.advisor?.channelId ?? manifest.control?.channelId;
+}
+
+/** D4: solo lee. Aviso = `ok: true` con `aviso:` (como `env/doctor.ts`), sin cambiar el código de salida. */
+async function skillRow(skillFile: string, root: string | null, manifest: ProjectManifest): Promise<AdvisorDoctorRow> {
+  const channel = advisorChannel(manifest);
+  if (root === null || channel === undefined) {
+    return { id: 'advisor:skill', ok: false, detail: `skill del proyecto: no se puede renderizar (${root === null ? 'la raíz de la instalación no se resuelve' : 'falta el canal en manifest.advisor y manifest.control'}) · ${ADVISOR_ACTION}` };
+  }
+  const { state } = await scriptState(skillFile, await renderAdvisorProjectSkill(root, manifest.project.id, channel), root);
+  switch (state) {
+    case 'current':
+      return { id: 'advisor:skill', ok: true, detail: `skill del proyecto al día para la raíz ${root}` };
+    case 'outdated':
+      return { id: 'advisor:skill', ok: true, detail: `aviso: ${skillFile} difiere de la plantilla de AI-Hub (editada fuera de AI-Hub o de otra versión); ${ADVISOR_ACTION} la reemplazará con copia previa` };
+    case 'unmanaged':
+      return { id: 'advisor:skill', ok: true, detail: `aviso: ${skillFile} no lleva la marca de AI-Hub: AI-Hub no la toca y el advisor queda inerte` };
+    default:
+      return { id: 'advisor:skill', ok: false, detail: `falta la skill del proyecto ${skillFile} · ${ADVISOR_ACTION}` };
+  }
+}
+
+/** D2/D3: la clave sin hilos del canal del advisor; nunca imprime su valor. */
+function threadsRow(env: Record<string, string>, profile: string, manifest: ProjectManifest): AdvisorDoctorRow {
+  const channel = advisorChannel(manifest);
+  const merge = mergeBehaviourKey(NO_THREAD_KEY, env[NO_THREAD_KEY], [], profile);
+  if (!merge.ok) {
+    return { id: 'advisor:threads', ok: false, detail: merge.reason.replace(/; no se escribió nada$/, '') };
+  }
+  if (channel !== undefined && merge.value.split(',').includes(channel)) {
+    return { id: 'advisor:threads', ok: true, detail: noThreadNote(profile) };
+  }
+  return { id: 'advisor:threads', ok: true, detail: `aviso: ${NO_THREAD_KEY} no incluye el canal del advisor: cada @mención abre un hilo nuevo · ${ADVISOR_ACTION} (después, reinicia tú el gateway del perfil)` };
 }

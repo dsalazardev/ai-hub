@@ -47,7 +47,7 @@
   {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
-    "template": "advisor: {} estaba desactualizada; se sustituyó con copia previa"
+    "template": "advisor: {} difiere de la plantilla de AI-Hub: editada fuera de AI-Hub o de otra versión; se reemplaza (copia previa)"
   },
   {
     "file": "advisor/cli.ts",
@@ -137,12 +137,22 @@
   {
     "file": "advisor/commands.ts",
     "emitter": "io.err",
+    "template": "author_ambiguous: no se puede identificar al autor: --author auto exige exactamente un usuario en la allowlist del advisor {} y ningún rol permitido; no se guarda ni se envía nada"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
     "template": "author_not_allowed: el autor {} no está en la allowlist del advisor {}; no se guarda nada"
   },
   {
     "file": "advisor/commands.ts",
     "emitter": "io.err",
     "template": "capability_disabled: {} desactivada ({}); no se envía nada y el borrador sigue sin usar"
+  },
+  {
+    "file": "advisor/commands.ts",
+    "emitter": "io.err",
+    "template": "capability_disabled: {} desactivada ({}); no se guarda nada · ai-hub advisor enroll"
   },
   {
     "file": "advisor/commands.ts",

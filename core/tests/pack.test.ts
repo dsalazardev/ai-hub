@@ -96,7 +96,8 @@ describe('published package', () => {
     // +17 (0.21.0, installation-context-and-advisor-write): advisor/{checks,commands,credential,rate,storage} y
     // control/{root,shell,skill-guard} × 2 en dist, más engine/templates/hermes-advisor/project-SKILL.md;
     // npm pack --dry-run --json: 2123 entradas.
-    expect(pkg.entryCount).toBe(2123);
+    // +4 (advisor-activation-and-threads): advisor/{author,threads} × 2 en dist; npm pack --dry-run --json: 2127 entradas.
+    expect(pkg.entryCount).toBe(2127);
     expect(paths.some((file) => file.includes('upstream-watch'))).toBe(false);
     expect(paths).toContain('SECURITY.md');
     expect(paths).toEqual(expect.arrayContaining(['engine/templates/env.example', 'engine/templates/gitlab-ci.yml']));

@@ -593,8 +593,11 @@ describe('advisor: nivel local, draft y confirm contra el tracker falso (3–5)'
     for (const capability of ['repo_read', 'issue_create', 'issue_note', 'execution_request']) {
       expect(check.out.join('\n')).toMatch(new RegExp(`capacidad ${capability}: desactivada`));
     }
-    const token = tokenOf((await draft('a\nb')).out);
-    expect((await confirm(token, 'a\nb')).err.join('\n')).toContain('capability_disabled');
+    // advisor-activation-and-threads D1: con todo desactivado, draft ya se niega y no emite token.
+    const drafted = await draft('a\nb');
+    expect(drafted.code).toBe(1);
+    expect(drafted.err.join('\n')).toContain('capability_disabled: issue_create desactivada');
+    expect(tokenOf(drafted.out)).toBe('');
   });
 
   it('un .ai-hub/.env ilegible no rompe confirm (no se carga)', async () => {
@@ -1235,4 +1238,129 @@ describe('skill del advisor ejecutada con bash contra el tracker falso (5.6)', (
       await h.dispose();
     }
   }, 120_000);
+});
+
+describe('advisor-activation-and-threads: draft falla cerrado y --author auto (1.2, 4.1)', () => {
+  let h: Harness;
+  let hermes: FakeHermes;
+  let discord: FakeDiscord;
+  let tracker: FakeTracker;
+  const advisor = (argv: string[], stdin = '') => run(h, hermes, discord, argv, stdin);
+  const tokenOf = (out: string[]) => /token de confirmación: ([0-9A-Z]{10})/.exec(out.join('\n'))?.[1] ?? '';
+  const draftsDir = () => path.join(profileHome(hermes.home, 'hermes-advisor'), 'ai-hub-private', 'demo');
+  const draftFiles = async () => (await fs.readdir(draftsDir()).catch(() => [] as string[])).filter((name) => name.endsWith('.json'));
+  const envFile = () => path.join(profileHome(hermes.home, 'hermes-advisor'), '.env');
+  const setEnv = async (key: string, value: string | null) => {
+    const lines = (await fs.readFile(envFile(), 'utf8')).split('\n').filter((line) => line !== '' && !line.startsWith(`${key}=`));
+    await fs.writeFile(envFile(), `${[...lines, ...(value === null ? [] : [`${key}=${value}`])].join('\n')}\n`);
+  };
+
+  beforeEach(async () => {
+    h = await project();
+    hermes = await outsideHermes();
+    discord = fakeDiscord();
+    tracker = await fakeTracker();
+    advisorDeps.privateHost = privateHost();
+    advisorDeps.now = undefined;
+    advisorDeps.trackerFetch = undefined;
+  });
+
+  afterEach(async () => {
+    advisorDeps.privateHost = undefined;
+    advisorDeps.now = undefined;
+    await tracker.close();
+    await h.dispose();
+  });
+
+  it('sin registro local ni manifest.advisor.capabilities: draft sale 1 con capability_disabled, sin archivo ni token', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin'], `${OTHER_TOKEN}\n`)).code).toBe(0);
+    expect((await loadManifestContext(h.root)).manifest.advisor?.capabilities).toBeUndefined();
+    const result = await advisor(['draft', '--project', 'demo', '--author', APPROVER, '--channel', CHANNEL, '--kind', 'issue'], 'Título\nCuerpo');
+    expect(result.code).toBe(1);
+    expect(result.err.join('\n')).toMatch(/capability_disabled: issue_create desactivada \(.+\); no se guarda nada · ai-hub advisor enroll/);
+    expect(tokenOf(result.out)).toBe('');
+    expect(result.text).not.toMatch(/token de confirmación/);
+    expect(await draftFiles()).toEqual([]);
+    // confirm conserva su orden: capability_disabled antes de mirar el borrador, sin ninguna petición.
+    const confirmed = await advisor(['confirm', '--project', 'demo', '--author', APPROVER, '--channel', CHANNEL, '--kind', 'issue', '--', 'ABCDEFGHJK'], 'Título\nCuerpo');
+    expect(confirmed.code).toBe(1);
+    expect(confirmed.err.join('\n')).toContain('capability_disabled: issue_create desactivada');
+    expect(tracker.requests).toEqual([]);
+  });
+
+  it('solo issue_note declarada: la issue se niega sin guardar nada y la nota se guarda con su token', async () => {
+    const enrolled = await advisor(['enroll', '--discord-token-stdin', '--tracker-token-stdin', '--tracker-url', tracker.url, '--capabilities', 'issue_note', '--accept-shared-user-risk'], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`);
+    expect(enrolled.code, enrolled.text).toBe(0);
+    const issue = await advisor(['draft', '--project', 'demo', '--author', APPROVER, '--channel', CHANNEL, '--kind', 'issue'], 'Título\nCuerpo');
+    expect(issue.code).toBe(1);
+    expect(issue.err.join('\n')).toContain('capability_disabled: issue_create desactivada');
+    expect(await draftFiles()).toEqual([]);
+    const note = await advisor(['draft', '--project', 'demo', '--author', APPROVER, '--channel', CHANNEL, '--kind', 'note', '--iid', '7'], 'Reproducido.');
+    expect(note.code, note.text).toBe(0);
+    expect(tokenOf(note.out)).toMatch(/^[0-9A-Z]{10}$/);
+    expect(await draftFiles()).toHaveLength(1);
+    expect(tracker.requests).toEqual([]);
+  });
+
+  describe('--author auto', () => {
+    const draftAuto = () => advisor(['draft', '--project', 'demo', '--author', 'auto', '--channel', CHANNEL, '--kind', 'issue'], 'Título\nCuerpo');
+
+    beforeEach(async () => {
+      const result = await advisor([...ACCEPT, '--tracker-url', tracker.url], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`);
+      expect(result.code, result.text).toBe(0);
+    });
+
+    it('un único usuario permitido y sin roles: draft y confirm resuelven ese id y la issue lleva su nota de origen', async () => {
+      await setEnv('DISCORD_ALLOWED_USERS', APPROVER);
+      await setEnv('DISCORD_ALLOWED_ROLES', null);
+      const drafted = await draftAuto();
+      expect(drafted.code, drafted.text).toBe(0);
+      const token = tokenOf(drafted.out);
+      expect(token).toMatch(/^[0-9A-Z]{10}$/);
+      const done = await advisor(['confirm', '--project', 'demo', '--author', 'auto', '--channel', CHANNEL, '--kind', 'issue', '--', token], 'Título\nCuerpo');
+      expect(done.code, done.text).toBe(0);
+      expect(JSON.parse(tracker.requests[1].body).body).toContain(`autor ${APPROVER} en el canal ${CHANNEL}`);
+      // Un rol vacío equivale a ausente.
+      await setEnv('DISCORD_ALLOWED_ROLES', '');
+      expect((await draftAuto()).code).toBe(0);
+    });
+
+    it('varios usuarios permitidos: author_ambiguous, sin archivo, sin token y sin petición', async () => {
+      await setEnv('DISCORD_ALLOWED_USERS', `${APPROVER},222222222222222222`);
+      const result = await draftAuto();
+      expect(result.code).toBe(1);
+      expect(result.err.join('\n')).toMatch(/^author_ambiguous: /m);
+      expect(tokenOf(result.out)).toBe('');
+      expect(await draftFiles()).toEqual([]);
+      expect(tracker.requests).toEqual([]);
+    });
+
+    it('roles permitidos configurados: author_ambiguous en draft y en confirm, sin guardar ni enviar nada', async () => {
+      await setEnv('DISCORD_ALLOWED_USERS', APPROVER);
+      await setEnv('DISCORD_ALLOWED_ROLES', '555555555555555555');
+      const drafted = await draftAuto();
+      expect(drafted.code).toBe(1);
+      expect(drafted.err.join('\n')).toContain('author_ambiguous');
+      const confirmed = await advisor(['confirm', '--project', 'demo', '--author', 'auto', '--channel', CHANNEL, '--kind', 'issue', '--', 'ABCDEFGHJK'], 'Título\nCuerpo');
+      expect(confirmed.code).toBe(1);
+      expect(confirmed.err.join('\n')).toContain('author_ambiguous');
+      expect(await draftFiles()).toEqual([]);
+      expect(tracker.requests).toEqual([]);
+    });
+
+    it('sin allowlist de usuarios: author_ambiguous y nada guardado', async () => {
+      await setEnv('DISCORD_ALLOWED_USERS', null);
+      const result = await draftAuto();
+      expect(result.code).toBe(1);
+      expect(result.err.join('\n')).toContain('author_ambiguous');
+      expect(await draftFiles()).toEqual([]);
+    });
+
+    it('--author <id> explícito conserva su comportamiento con varios usuarios permitidos', async () => {
+      await setEnv('DISCORD_ALLOWED_USERS', `${APPROVER},222222222222222222`);
+      const result = await advisor(['draft', '--project', 'demo', '--author', APPROVER, '--channel', CHANNEL, '--kind', 'issue'], 'Título\nCuerpo');
+      expect(result.code, result.text).toBe(0);
+      expect(tokenOf(result.out)).toMatch(/^[0-9A-Z]{10}$/);
+    });
+  });
 });

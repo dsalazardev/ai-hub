@@ -11,6 +11,7 @@ import { controlDiscordValues, writeProfileEnv } from '../control/profile-env.js
 import { DEFAULT_ADVISOR_PROFILE } from '../control/profiles.js';
 import { redactedCause } from '../control/redact.js';
 import { materializeAdvisorProfile } from './profile.js';
+import { mergeBehaviourKey, noThreadNote, NO_THREAD_KEY } from './threads.js';
 
 /**
  * Integración `advisor` (named-hermes-profiles 8.2; hermes-advisor › The advisor is a separate profile and bot): crea el
@@ -25,10 +26,12 @@ export const ADVISOR_ACTION = 'ai-hub advisor enroll';
  * Líneas de un advisor recién inscrito. El nivel (activo o inerte) no va aquí: lo imprime quien lo recalcula después
  * con `levelLine` (installation-context-and-advisor-write 6.2), para que ninguna línea fija lo contradiga.
  */
-export function advisorSummary(_profile: string): string[] {
+export function advisorSummary(profile: string): string[] {
   return [
     // design.md › Risks › ASSUMPTION: shared gateway (8.1, sin home desechable): el gateway queda sin verificar.
     'advisor: inscrito (sin verificar el gateway)',
+    // advisor-activation-and-threads D2: la clave sin hilos y el reinicio del gateway, que hace la persona.
+    `advisor: ${noThreadNote(profile)}`,
   ];
 }
 
@@ -100,6 +103,13 @@ export async function runAdvisorStep(root: string, answers: AdvisorAnswers, opti
     const cli = await resolveHermes(options.host, options.hermes);
     const home = hermesHome(options.host);
     const dir = path.join(home, 'profiles', answers.profile);
+    const envFile = path.join(dir, '.env');
+    // D3: el valor heredado de la clave sin hilos se valida antes de cualquier escritura (falla cerrado).
+    const before = await fs.readFile(envFile, 'utf8').then(parseDotenv, () => ({} as Record<string, string>));
+    const precheck = mergeBehaviourKey(NO_THREAD_KEY, before[NO_THREAD_KEY], [answers.channelId], answers.profile);
+    if (!precheck.ok) {
+      return failed([precheck.reason]);
+    }
     const fresh = !(await fs.access(dir).then(() => true, () => false));
     if (fresh) {
       const created = await cli.run(['profile', 'create', answers.profile, '--no-skills']);
@@ -110,9 +120,12 @@ export async function runAdvisorStep(root: string, answers: AdvisorAnswers, opti
     stage = 'advisor-identity';
     await materializeAdvisorProfile(home, answers.profile, { fresh });
     stage = 'advisor-env';
-    const envFile = path.join(dir, '.env');
-    const current = await fs.readFile(envFile, 'utf8').then(parseDotenv, () => ({}));
-    await writeProfileEnv(envFile, controlDiscordValues(current, answers));
+    const current = await fs.readFile(envFile, 'utf8').then(parseDotenv, () => ({} as Record<string, string>));
+    const noThread = mergeBehaviourKey(NO_THREAD_KEY, current[NO_THREAD_KEY], [answers.channelId], answers.profile);
+    if (!noThread.ok) {
+      return failed([noThread.reason]);
+    }
+    await writeProfileEnv(envFile, { ...controlDiscordValues(current, answers), [NO_THREAD_KEY]: noThread.value });
     stage = 'advisor-manifest';
     await writeManifestAdvisor(root, answers, options.notify);
   } catch (error) {

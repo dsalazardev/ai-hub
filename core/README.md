@@ -508,6 +508,23 @@ uso, y la issue se crea con `ai::todo` y una nota de origen. Los borradores vive
 `<hermes>/profiles/<advisor>/ai-hub-private/<proyecto>/` (o bajo `AI_HUB_PRIVATE_DIR`). Solo GitLab: con un tracker
 GitHub el advisor queda inerte (`tracker github sin cliente del advisor`).
 
+`ai-hub advisor draft` comprueba la capacidad antes de guardar: sin ella (sin el registro local del nivel o sin
+`manifest.advisor.capabilities`) sale 1 con `capability_disabled: <capacidad> desactivada (<motivo>); no se guarda nada
+· ai-hub advisor enroll`, sin archivo ni token. Para activar la creación de issues en un proyecto ya inscrito:
+
+```bash
+npx ai-hub advisor enroll --capabilities issue_create --accept-shared-user-risk
+```
+
+(con `--tracker-token-stdin` si el advisor aún no tiene credencial propia para el proyecto). La skill pasa siempre
+`--author auto` y `--channel` con el canal fijo del proyecto: AI-Hub resuelve el autor del único id de
+`DISCORD_ALLOWED_USERS` del advisor, solo si no hay `DISCORD_ALLOWED_ROLES`; con varios usuarios, con roles o sin
+allowlist, sale 1 con `author_ambiguous` sin guardar ni enviar nada. Un hilo cuyo padre es el canal del proyecto cuenta
+como el canal. `advisor enroll` escribe además `DISCORD_NO_THREAD_CHANNELS` en el `.env` del advisor (solo ids de canal;
+ver `core/SECURITY.md` › Credentials the package writes) para que la @mención no abra un hilo nuevo; reinicia tú el
+gateway del perfil después. `ai-hub doctor` informa `advisor:skill` (aviso si la skill del proyecto difiere de la
+plantilla o no lleva la marca; FAIL si falta) y `advisor:threads`.
+
 **Rol mínimo en GitLab.** La credencial del advisor necesita el rol **Guest** en el proyecto (la tabla de permisos de
 GitLab da a Guest «Create issues» y «Leave comments») y un token con el scope `api` (`read_api` es solo lectura).
 Fuentes: <https://docs.gitlab.com/user/permissions/> y <https://docs.gitlab.com/security/tokens/access_token_scopes/>.

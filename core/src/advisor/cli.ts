@@ -36,7 +36,9 @@ import { credentialOnline, runLocalChecks } from './checks.js';
 import { advisorDeps, cmdAdvisorConfirm, cmdAdvisorDraft, CONFIRM_USAGE, DRAFT_USAGE } from './commands.js';
 import { advisorCredential, credentialKeys, readAdvisorEnv } from './credential.js';
 import { ADVISOR_ACTION, runAdvisorStep, writeManifestAdvisor } from './enroll.js';
+import { mergeBehaviourKey, noThreadNote, NO_THREAD_KEY } from './threads.js';
 import { ADVISOR_SKILL, advisorProjectSkillFile, materializeAdvisorProfile, renderAdvisorProjectSkill, writeManagedSkill } from './profile.js';
+import { scriptState } from '../control/scripts.js';
 
 /**
  * `ai-hub advisor` (dev-cli › Advisor enrolment can be resumed alone; installation-context-and-advisor-write):
@@ -138,6 +140,8 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     ctx.io.out(`[haría] identidad SOUL.md y skill skills/${ADVISOR_SKILL} (solo si faltan o están desactualizadas)`);
     ctx.io.out(`[haría] skill del proyecto skills/${advisorSkillName(manifest.project.id)} (raíz ${root}, canal ${channelId})`);
     ctx.io.out(`[haría] .env del perfil: ${ADVISOR_KEYS.join(', ')}, DISCORD_HOME_CHANNEL`);
+    const planned = mergeBehaviourKey(NO_THREAD_KEY, (await readAdvisorEnv(home, profile))[NO_THREAD_KEY], [channelId], profile);
+    ctx.io.out(planned.ok ? `[haría] .env del perfil: fusionar ${NO_THREAD_KEY} (añade el canal ${channelId}; conserva las demás claves; no toca config.yaml)` : `[no haría] ${planned.reason}`);
     ctx.io.out(`[haría] manifest.advisor (canal ${channelId})`);
     return 0;
   }
@@ -158,6 +162,12 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     trackerToken = args.flags['tracker-token-stdin'] === true ? (lines.shift() ?? '').trim() : null;
   }
   const env = await readAdvisorEnv(home, profile);
+  // D3: la clave sin hilos se valida antes de cualquier escritura, con el valor heredado incluido (falla cerrado).
+  const noThread = mergeBehaviourKey(NO_THREAD_KEY, env[NO_THREAD_KEY], [channelId], profile);
+  if (!noThread.ok) {
+    ctx.io.err(`advisor: ${noThread.reason}`);
+    return 1;
+  }
   const hasBot = (await exists(dir)) && Boolean(env.DISCORD_BOT_TOKEN?.trim());
   if (!hasBot) {
     let token = discordToken ?? '';
@@ -195,7 +205,8 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     }
     // El bot ya existe: no se pide su token; se añaden el canal y los aprobadores de este proyecto a su allowlist.
     await materializeAdvisorProfile(home, profile);
-    await writeProfileEnv(path.join(dir, '.env'), controlDiscordValues(env, { token: env.DISCORD_BOT_TOKEN.trim(), approver: approvers.join(','), channelId }));
+    await writeProfileEnv(path.join(dir, '.env'), { ...controlDiscordValues(env, { token: env.DISCORD_BOT_TOKEN.trim(), approver: approvers.join(','), channelId }), [NO_THREAD_KEY]: noThread.value });
+    ctx.io.out(`advisor: ${noThreadNote(profile)}`);
     await writeManifestAdvisor(ctx.root, { profile, channelId }, (line) => ctx.io.err(line));
   }
   const outcome = await advisorWriteAccess(ctx, {
@@ -234,11 +245,15 @@ export type AdvisorWriteInput = Omit<StepInput, 'skillFile'>;
  */
 export async function advisorWriteAccess(ctx: CliContext, input: AdvisorWriteInput): Promise<{ report: AdvisorCapabilityReport; flagged: boolean } | number> {
   const skillFile = advisorProjectSkillFile(input.home, input.profile, input.manifest.project.id);
-  const skill = await writeManagedSkill(skillFile, await renderAdvisorProjectSkill(input.root, input.manifest.project.id, input.channelId), input.root);
+  const rendered = await renderAdvisorProjectSkill(input.root, input.manifest.project.id, input.channelId);
+  // D4: una skill con la marca y otro contenido se nombra antes de escribir (puede haberla editado otro agente, como
+  // la revisión en segundo plano de Hermes, o venir de otra versión); se reemplaza con copia previa.
+  if ((await scriptState(skillFile, rendered, input.root)).state === 'outdated') {
+    ctx.io.err(`advisor: ${skillFile} difiere de la plantilla de AI-Hub: editada fuera de AI-Hub o de otra versión; se reemplaza (copia previa)`);
+  }
+  const skill = await writeManagedSkill(skillFile, rendered, input.root);
   if (skill === 'unmanaged') {
     ctx.io.err(`advisor: ${skillFile} no lleva la marca de AI-Hub: es tuya y no se toca (el advisor queda inerte con skill_current)`);
-  } else if (skill === 'replaced') {
-    ctx.io.err(`advisor: ${skillFile} estaba desactualizada; se sustituyó con copia previa`);
   }
   return optionalSteps(ctx, { ...input, skillFile });
 }

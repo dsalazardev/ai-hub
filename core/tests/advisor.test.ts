@@ -9,6 +9,8 @@ import { confirmDraft, createDraft, DraftError } from '../src/advisor/drafts.js'
 import { advisorShouldAnswer, controlShouldAct } from '../src/advisor/messages.js';
 import { ADVISOR_PROFILE, materializeAdvisorProfile } from '../src/advisor/profile.js';
 import { createBackup } from '../src/backup/snapshots.js';
+import { AUTHOR_AUTO, resolveAutoAuthor } from '../src/advisor/author.js';
+import { BEHAVIOUR_KEYS, mergeBehaviourKey, NO_THREAD_KEY } from '../src/advisor/threads.js';
 import type { TrackerFetch } from '../src/control/tracker.js';
 import type { PrivateStorageHost } from '../src/writes/private-storage.js';
 import { seedFixture } from './fixtures.js';
@@ -205,5 +207,96 @@ describe('doctor nombra cada capacidad desactivada (4.77, R-085)', () => {
     const report = await advisorCapabilities(root, { host: 'mi-host', hermesVersion: '0.23.0' });
     expect(report.enabled).toEqual([]);
     expect(report.lines[0]).toContain('la verificación registrada es de otro-host con Hermes 0.22.0');
+  });
+});
+
+/** advisor-activation-and-threads 2.1: allowlist cerrada de claves de comportamiento, solo ids numéricos. */
+describe('claves de comportamiento del .env del perfil (2.1)', () => {
+  it('la allowlist es cerrada: solo DISCORD_NO_THREAD_CHANNELS; otra clave se rechaza sin valor en el motivo', () => {
+    expect(BEHAVIOUR_KEYS).toEqual(['DISCORD_NO_THREAD_CHANNELS']);
+    const result = mergeBehaviourKey('DISCORD_AUTO_THREAD', undefined, ['222'], 'pepito');
+    expect(result).toEqual({ ok: false, reason: expect.stringMatching(/^behaviour_key_not_allowed: DISCORD_AUTO_THREAD /) });
+  });
+
+  it('unión idempotente de ids, en orden y sin duplicados', () => {
+    expect(mergeBehaviourKey(NO_THREAD_KEY, undefined, ['222'], 'p')).toEqual({ ok: true, value: '222', changed: true });
+    expect(mergeBehaviourKey(NO_THREAD_KEY, '222', ['333'], 'p')).toEqual({ ok: true, value: '222,333', changed: true });
+    expect(mergeBehaviourKey(NO_THREAD_KEY, '222,333', ['222'], 'p')).toEqual({ ok: true, value: '222,333', changed: false });
+  });
+
+  it('un valor nuevo o heredado no numérico falla cerrado nombrando clave y perfil, nunca el valor', () => {
+    for (const [current, add] of [['222,#general', ['333']], ['general', ['333']], ['222', ['#general']], ['222', ['abc']]] as Array<[string, string[]]>) {
+      const result = mergeBehaviourKey(NO_THREAD_KEY, current, add, 'pepito');
+      expect(result.ok).toBe(false);
+      const reason = result.ok ? '' : result.reason;
+      expect(reason).toMatch(/^behaviour_value_invalid: /);
+      expect(reason).toContain('DISCORD_NO_THREAD_CHANNELS');
+      expect(reason).toContain('pepito');
+      expect(reason).not.toMatch(/#general|\bgeneral\b|abc/);
+    }
+  });
+});
+
+/** advisor-activation-and-threads 4.1: --author auto desde un único usuario permitido y sin roles. */
+describe('--author auto (4.1)', () => {
+  it('resuelve solo con exactamente un usuario y sin roles', () => {
+    expect(AUTHOR_AUTO).toBe('auto');
+    expect(resolveAutoAuthor({ DISCORD_ALLOWED_USERS: '111' })).toBe('111');
+    expect(resolveAutoAuthor({ DISCORD_ALLOWED_USERS: '111', DISCORD_ALLOWED_ROLES: '' })).toBe('111');
+    expect(resolveAutoAuthor({ DISCORD_ALLOWED_USERS: '111,112' })).toBeNull();
+    expect(resolveAutoAuthor({ DISCORD_ALLOWED_USERS: '111', DISCORD_ALLOWED_ROLES: '9' })).toBeNull();
+    expect(resolveAutoAuthor({})).toBeNull();
+  });
+});
+
+/** advisor-activation-and-threads 3.1–3.4 y 4.2: plantillas del advisor. */
+describe('plantillas del advisor: hilos, token sin borrador, autor y credenciales (3.1–3.4, 4.2)', () => {
+  const template = (name: string) => fs.readFile(path.resolve(__dirname, '..', 'engine', 'templates', 'hermes-advisor', name), 'utf8');
+
+  it('la skill del proyecto: hilo del canal = canal, --channel fijo y --author auto en cada comando, sin AUTHOR_ID', async () => {
+    const skill = await template('project-SKILL.md');
+    expect(skill).toContain('in a thread whose parent is\n`__AI_HUB_CHANNEL__` (a thread of the project channel is the project channel)');
+    const commands = skill.split('\n').filter((line) => line.includes('npx --no-install ai-hub advisor'));
+    expect(commands).toHaveLength(2);
+    for (const line of commands) {
+      expect(line).toContain('--author auto');
+      expect(line).toContain('--channel __AI_HUB_CHANNEL__');
+    }
+    expect(skill).not.toContain('AUTHOR_ID');
+    expect(skill).toContain('never pass a thread id as the channel');
+    expect(skill).not.toMatch(/replies in this channel/);
+  });
+
+  it('token sin borrador: no confirma ni reconstruye el texto; pide responder en el hilo del borrador o en el canal', async () => {
+    const skill = await template('project-SKILL.md');
+    expect(skill).toContain('## A token without its draft');
+    expect(skill).toContain('do not run the confirm command');
+    expect(skill).toContain('do not write the draft text again from memory');
+    expect(skill).toContain('inside the thread where the\ndraft was shown, or in the channel');
+    expect(skill).toContain('Do not say that the thread is outside the project.');
+    expect(skill).not.toMatch(/reconstruct/i);
+  });
+
+  it('author_ambiguous: la skill dice que no puede identificar al autor y no ejecuta más comandos', async () => {
+    const skill = await template('project-SKILL.md');
+    expect(skill).toContain('If AI-Hub answers `author_ambiguous`, reply that the author cannot be identified and run no further command.');
+  });
+
+  it('ninguna plantilla manda leer .env, config.yaml, DISCORD_ALLOWED_USERS ni un snapshot del entorno', async () => {
+    for (const name of ['project-SKILL.md', 'SKILL.md', 'SOUL.md']) {
+      const text = await template(name);
+      expect(text, name).not.toMatch(/\.env\b|config\.yaml|DISCORD_ALLOWED_USERS|snapshot/i);
+    }
+  });
+
+  it('SOUL: el canal del proyecto o un hilo suyo; la skill general es coherente con el mismo flujo', async () => {
+    const soul = await template('SOUL.md');
+    expect(soul).toContain('en el canal del proyecto o en un hilo\nsuyo, y antes de que caduque');
+    expect(soul).toContain('solo actúas en el canal del proyecto o en un hilo suyo');
+    expect(soul).not.toContain('en el mismo canal');
+    expect(soul).not.toContain('tu canal');
+    const shared = await template('SKILL.md');
+    expect(shared).toContain('A thread whose parent is a project channel belongs to\n   that channel and to its project skill.');
+    expect(shared).toContain('This skill runs no command.');
   });
 });

@@ -11,6 +11,7 @@ import { advisorWritesSupported, defaultTrackerFetch, projectProblem, resolvePro
 import { defaultHost, type PrivateStorageHost } from '../writes/private-storage.js';
 import { advisorCapabilities } from './capabilities.js';
 import { AdvisorClient, AdvisorClientError } from './client.js';
+import { AUTHOR_AUTO, resolveAutoAuthor } from './author.js';
 import { advisorCredential, readAdvisorEnv } from './credential.js';
 import { confirmDraft, createDraft, DraftError } from './drafts.js';
 import { advisorDraftsDir } from './storage.js';
@@ -23,11 +24,15 @@ import { releaseWrite, reserveWrite } from './rate.js';
  * parando en el primer fallo: proyecto, allowlist, capacidad efectiva, límite de ritmo, proyecto resuelto y tracker
  * soportado, credencial y borrador; marca el borrador usado justo antes de la primera petición. Nunca carga
  * `.ai-hub/.env`: la credencial sale del `.env` del advisor. Nunca imprime la credencial.
+ *
+ * advisor-activation-and-threads: `draft` calcula la misma capacidad que `confirm` antes de guardar nada (D1), y
+ * `--author auto` resuelve el autor desde la allowlist del advisor, en memoria y solo con un único usuario y sin roles
+ * (D6 a); la skill nunca lee ni pide el id.
  */
 
 export const DRAFT_DELIMITER = 'AI_HUB_DRAFT_END';
-export const DRAFT_USAGE = 'uso: ai-hub advisor draft --project <id> --author <id> --channel <id> --kind issue|note [--iid <n>]  (contenido por la entrada estándar)';
-export const CONFIRM_USAGE = 'uso: ai-hub advisor confirm --project <id> --author <id> --channel <id> --kind issue|note [--iid <n>] -- <token>  (el mismo contenido por la entrada estándar)';
+export const DRAFT_USAGE = 'uso: ai-hub advisor draft --project <id> --author <id>|auto --channel <id> --kind issue|note [--iid <n>]  (contenido por la entrada estándar)';
+export const CONFIRM_USAGE = 'uso: ai-hub advisor confirm --project <id> --author <id>|auto --channel <id> --kind issue|note [--iid <n>] -- <token>  (el mismo contenido por la entrada estándar)';
 
 /** Dependencias inyectables (tests): fetch del tracker, reloj, host del almacén privado y nombre del host. */
 export const advisorDeps: { trackerFetch?: TrackerFetch; now?: () => Date; privateHost?: PrivateStorageHost; hostname?: () => string } = {};
@@ -90,9 +95,12 @@ interface Scope {
   home: string;
   profile: string;
   env: Record<string, string>;
+  /** Autor efectivo: el de `--author <id>` o el resuelto por `--author auto`. */
+  author: string;
 }
 
-/** Proyecto (exit 2) y allowlist del advisor (exit 1), en ese orden. */
+
+/** Proyecto (exit 2), autor (`--author auto`) y allowlist del advisor (exit 1), en ese orden. */
 async function scope(input: Common, ctx: CliContext): Promise<Scope | number> {
   const manifest = (await loadManifestContext(ctx.root)).manifest;
   if (input.project !== manifest.project.id) {
@@ -103,19 +111,39 @@ async function scope(input: Common, ctx: CliContext): Promise<Scope | number> {
   const home = hermesHome(host);
   const profile = profiles(manifest).advisor;
   const env = await readAdvisorEnv(home, profile);
-  if (!envList(env.DISCORD_ALLOWED_USERS).includes(input.author)) {
-    ctx.io.err(`author_not_allowed: el autor ${input.author} no está en la allowlist del advisor ${profile}; no se guarda nada`);
+  let author = input.author;
+  if (author === AUTHOR_AUTO) {
+    const resolved = resolveAutoAuthor(env);
+    if (resolved === null) {
+      ctx.io.err(`author_ambiguous: no se puede identificar al autor: --author auto exige exactamente un usuario en la allowlist del advisor ${profile} y ningún rol permitido; no se guarda ni se envía nada`);
+      return 1;
+    }
+    author = resolved;
+  }
+  if (!envList(env.DISCORD_ALLOWED_USERS).includes(author)) {
+    ctx.io.err(`author_not_allowed: el autor ${author} no está en la allowlist del advisor ${profile}; no se guarda nada`);
     return 1;
   }
   if (!envList(env.DISCORD_ALLOWED_CHANNELS).includes(input.channel)) {
     ctx.io.err(`channel_not_allowed: el canal ${input.channel} no está en la allowlist del advisor ${profile}; no se guarda nada`);
     return 1;
   }
-  return { manifest, host, home, profile, env };
+  return { manifest, host, home, profile, env, author };
 }
 
 async function readContent(ctx: CliContext): Promise<string> {
   return (ctx.stdin ?? readStdin)();
+}
+
+/**
+ * Capacidad efectiva para el tipo pedido, recalculada ahora (registro local, host, versión de Hermes, declaración y
+ * anulación 2.3/2.8). La comparten `draft` (D1) y `confirm` (paso 3) para que no diverjan.
+ */
+async function capabilityFor(input: Common, scoped: Scope, ctx: CliContext): Promise<{ capability: 'issue_create' | 'issue_note'; enabled: boolean; reason: string }> {
+  const capability = input.kind === 'issue' ? 'issue_create' : 'issue_note';
+  const report = await advisorCapabilities(ctx.root, { host: scoped.host.hostname ?? advisorDeps.hostname?.() ?? os.hostname(), hermesVersion: await currentHermes(scoped.host) }, scoped.manifest);
+  const row = report.rows.find((item) => item.capability === capability);
+  return { capability, enabled: row?.enabled === true, reason: row?.reason ?? 'sin motivo' };
 }
 
 export async function cmdAdvisorDraft(args: ParsedArgs, ctx: CliContext): Promise<number> {
@@ -128,6 +156,12 @@ export async function cmdAdvisorDraft(args: ParsedArgs, ctx: CliContext): Promis
   if (typeof scoped === 'number') {
     return scoped;
   }
+  // D1: sin la capacidad del tipo pedido no se guarda nada ni se emite un token que no se podría confirmar.
+  const gate = await capabilityFor(input, scoped, ctx);
+  if (!gate.enabled) {
+    ctx.io.err(`capability_disabled: ${gate.capability} desactivada (${gate.reason}); no se guarda nada · ai-hub advisor enroll`);
+    return 1;
+  }
   const content = draftText(await readContent(ctx), input.kind);
   if (typeof content === 'string') {
     ctx.io.err(`draft_invalid: ${content}; no se guarda nada`);
@@ -136,7 +170,7 @@ export async function cmdAdvisorDraft(args: ParsedArgs, ctx: CliContext): Promis
   const now = advisorDeps.now?.() ?? new Date();
   try {
     const dir = await advisorDraftsDir(ctx.root, scoped.home, scoped.profile, input.project, advisorDeps.privateHost ?? defaultHost());
-    const draft = await createDraft(ctx.root, { content: bound(input, content.text), author: input.author, channel: input.channel, now }, { dir });
+    const draft = await createDraft(ctx.root, { content: bound(input, content.text), author: scoped.author, channel: input.channel, now }, { dir });
     ctx.io.out(`borrador del advisor · proyecto ${input.project} · ${input.kind === 'issue' ? 'issue nueva' : `nota en #${input.iid}`}`);
     if (input.kind === 'issue') {
       ctx.io.out(`título: ${content.title}`);
@@ -165,8 +199,8 @@ async function currentHermes(host: ResolverHost): Promise<string | null> {
   }
 }
 
-function originNote(input: Common): string {
-  return `Creada por el advisor de AI-Hub a petición del autor ${input.author} en el canal ${input.channel}, tras su confirmación.`;
+function originNote(input: Common, author: string): string {
+  return `Creada por el advisor de AI-Hub a petición del autor ${author} en el canal ${input.channel}, tras su confirmación.`;
 }
 
 export async function cmdAdvisorConfirm(args: ParsedArgs, ctx: CliContext): Promise<number> {
@@ -184,11 +218,9 @@ export async function cmdAdvisorConfirm(args: ParsedArgs, ctx: CliContext): Prom
   const { manifest, env } = scoped;
   const now = advisorDeps.now?.() ?? new Date();
   // 3. Capacidad efectiva, recalculada ahora (registro local, host, versión de Hermes, declaración y anulación 2.3/2.8).
-  const capability = input.kind === 'issue' ? 'issue_create' : 'issue_note';
-  const report = await advisorCapabilities(ctx.root, { host: scoped.host.hostname ?? advisorDeps.hostname?.() ?? os.hostname(), hermesVersion: await currentHermes(scoped.host) }, manifest);
-  const row = report.rows.find((item) => item.capability === capability);
-  if (!row?.enabled) {
-    ctx.io.err(`capability_disabled: ${capability} desactivada (${row?.reason ?? 'sin motivo'}); no se envía nada y el borrador sigue sin usar`);
+  const gate = await capabilityFor(input, scoped, ctx);
+  if (!gate.enabled) {
+    ctx.io.err(`capability_disabled: ${gate.capability} desactivada (${gate.reason}); no se envía nada y el borrador sigue sin usar`);
     return 1;
   }
   // 4. Límite de ritmo persistido: la plaza se reserva y se libera si algo posterior lo rechaza.
@@ -223,7 +255,7 @@ export async function cmdAdvisorConfirm(args: ParsedArgs, ctx: CliContext): Prom
   }
   try {
     const dir = await advisorDraftsDir(ctx.root, scoped.home, scoped.profile, input.project, advisorDeps.privateHost ?? defaultHost());
-    await confirmDraft(ctx.root, { token, author: input.author, channel: input.channel, content: bound(input, content.text), now }, { dir });
+    await confirmDraft(ctx.root, { token, author: scoped.author, channel: input.channel, content: bound(input, content.text), now }, { dir });
   } catch (error) {
     if (error instanceof DraftError) {
       return refuse(`${error.reasonCode === 'private_storage' ? 'private_storage_invalid' : error.reasonCode}: ${error.message}`);
@@ -238,7 +270,7 @@ export async function cmdAdvisorConfirm(args: ParsedArgs, ctx: CliContext): Prom
   };
   if (input.kind === 'note') {
     try {
-      await client.note(input.iid as number, `${content.body}\n\n— ${originNote(input)}`);
+      await client.note(input.iid as number, `${content.body}\n\n— ${originNote(input, scoped.author)}`);
     } catch (error) {
       ctx.io.err(`tracker_error: la nota en #${input.iid} no se creó (${describe(error)}); el borrador quedó consumido: pide uno nuevo`);
       return 1;
@@ -260,7 +292,7 @@ export async function cmdAdvisorConfirm(args: ParsedArgs, ctx: CliContext): Prom
   }
   await record(iid);
   try {
-    await client.note(iid, originNote(input));
+    await client.note(iid, originNote(input, scoped.author));
   } catch (error) {
     ctx.io.err(`origin_note_failed: la issue #${iid} se creó en ${resolution.raw} con ai::todo, pero falta su nota de origen (${describe(error)}); no se crea otra issue`);
     return 1;
