@@ -11,7 +11,7 @@ import { writeInventory } from '../src/manifest/manifest.js';
 import { loadSyncConfig } from '../src/sync/config.js';
 import { renderAll, renderCodexHooks } from '../src/sync/render.js';
 import { runSync } from '../src/sync/sync.js';
-import { ALL_TOOL_IDS, TOOL_IDS } from '../src/sync/targets.js';
+import { ALL_TOOL_IDS, SELECTABLE_TOOL_IDS, TOOL_IDS } from '../src/sync/targets.js';
 import { listProposals } from '../src/writes/proposals.js';
 import { seedFixture } from './fixtures.js';
 import { fakeRunner } from './speckit-fake.js';
@@ -71,6 +71,8 @@ describe('regresión de los cinco destinos existentes (4.80)', () => {
   it('codex es opt-in: init y el asistente siguen eligiendo los cinco destinos por defecto', () => {
     expect([...TOOL_IDS]).toEqual(['claude', 'opencode', 'pi', 'cursor', 'copilot']);
     expect(ALL_TOOL_IDS).toContain('codex');
+    // advisor-shared-token-and-codex-init 6.2: el menú ofrece codex (desmarcado; ver assistant.test.ts).
+    expect([...SELECTABLE_TOOL_IDS]).toEqual([...TOOL_IDS, 'codex']);
   });
 });
 
@@ -137,5 +139,111 @@ describe('hooks de Codex solo con formato verificado (4.81, R-089)', () => {
       { range: '>=9.9.9', evidence: 'declaración de prueba', path: '.codex/hooks.json', render: (command) => `${JSON.stringify({ pre: command })}\n` },
     ]);
     expect(out.get('.codex/hooks.json')?.content).toContain('npx --no-install ai-hub hook pre');
+  });
+});
+
+describe('advisor-shared-token-and-codex-init: Codex en el menú de init y en la instalación (6.2, 6.6)', () => {
+  /** Instalación real con `init --yes --preset-only` en un directorio propio (sin la semilla del fixture). */
+  async function install(extra: string[], profile: string[] = ['--preset-only']): Promise<{ dir: string; code: number; out: string }> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-codex-init-'));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo', devDependencies: { typescript: '^5.0.0' } }));
+    await fs.writeFile(path.join(dir, 'tsconfig.json'), '{}');
+    const out: string[] = [];
+    const io: CliIO = { out: (line) => out.push(line), err: (line) => out.push(line) };
+    const code = await runCli(['init', '--yes', ...profile, ...extra], { cwd: dir, io, exec: fakeRunner().run });
+    return { dir, code, out: out.join('\n') };
+  }
+  const lockFiles = async (dir: string) => (JSON.parse(await fs.readFile(path.join(dir, 'sync.lock.json'), 'utf8')) as { files: Record<string, { region?: string }> }).files;
+  const exists = (file: string) => fs.access(file).then(() => true, () => false);
+  const dirs: string[] = [];
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) {
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('6.2: TOOL_IDS sigue en cinco, init --yes sin --targets elige cinco y no escribe .agents/ ni .codex/', { timeout: 120_000 }, async () => {
+    expect([...TOOL_IDS]).toEqual(['claude', 'opencode', 'pi', 'cursor', 'copilot']);
+    const run = await install([]);
+    dirs.push(run.dir);
+    expect(run.code, run.out.slice(-1500)).toBe(0);
+    const rc = JSON.parse(await fs.readFile(path.join(run.dir, '.ai-hubrc.json'), 'utf8')) as { targets: string[] };
+    expect(rc.targets).toEqual([...TOOL_IDS]);
+    expect((parse(await fs.readFile(path.join(run.dir, 'manifest.yaml'), 'utf8')) as { targets: string[] }).targets).toEqual([...TOOL_IDS]);
+    expect(await exists(path.join(run.dir, '.agents'))).toBe(false);
+    expect(await exists(path.join(run.dir, '.codex'))).toBe(false);
+    expect(Object.keys(await lockFiles(run.dir)).some((file) => file.startsWith('.agents/') || file.startsWith('.codex/'))).toBe(false);
+  });
+
+  it('6.6: elegir Codex (instalación full) genera .agents/skills, .codex/agents y la región de AGENTS.md en el lock; codex en manifest.targets y .ai-hubrc.json', { timeout: 240_000 }, async () => {
+    const full = await install(['--targets', 'claude,codex'], ['--full', '--script', 'sh']);
+    dirs.push(full.dir);
+    expect(full.code, full.out.slice(-1500)).toBe(0);
+    const lock = await lockFiles(full.dir);
+    const files = Object.keys(lock);
+    expect(files.some((file) => file.startsWith('.agents/skills/') && file.endsWith('/SKILL.md'))).toBe(true);
+    expect(files.some((file) => file.startsWith('.codex/agents/') && file.endsWith('.toml'))).toBe(true);
+    expect(lock['AGENTS.md']?.region).toBe('ai-hub');
+    expect((parse(await fs.readFile(path.join(full.dir, 'manifest.yaml'), 'utf8')) as { targets: string[] }).targets).toEqual(['claude', 'codex']);
+    expect((JSON.parse(await fs.readFile(path.join(full.dir, '.ai-hubrc.json'), 'utf8')) as { targets: string[] }).targets).toEqual(['claude', 'codex']);
+  });
+
+  it('6.6: los cinco destinos generan los mismos bytes con y sin codex (FIVE_TARGET_BASELINE)', { timeout: 120_000 }, async () => {
+    const five = await install([]);
+    const six = await install(['--targets', [...TOOL_IDS, 'codex'].join(',')]);
+    dirs.push(five.dir, six.dir);
+    expect(six.code, six.out.slice(-1500)).toBe(0);
+    const lock = await lockFiles(six.dir);
+    expect(Object.keys(lock).some((file) => file.startsWith('.codex/agents/'))).toBe(true);
+    const fiveLock = await lockFiles(five.dir);
+    for (const rel of Object.keys(fiveLock).filter((file) => !file.startsWith('.agents/') && !file.startsWith('.codex/') && file !== 'AGENTS.md')) {
+      expect(lock[rel], rel).toBeDefined();
+      expect(await fs.readFile(path.join(six.dir, rel)), rel).toEqual(await fs.readFile(path.join(five.dir, rel)));
+    }
+  });
+
+  it('6.6: init --yes --targets codex sigue como antes: solo, pide un destino con Spec Kit o --no-speckit; con --no-speckit instala codex', { timeout: 120_000 }, async () => {
+    const alone = await install(['--targets', 'codex']);
+    dirs.push(alone.dir);
+    expect(alone.code).not.toBe(0);
+    expect(alone.out).toContain('speckit requiere al menos un destino con Spec Kit (claude, opencode, pi, cursor) o speckit.managed: false');
+    const run = await install(['--targets', 'codex', '--no-speckit']);
+    dirs.push(run.dir);
+    expect(run.code, run.out.slice(-1500)).toBe(0);
+    expect((JSON.parse(await fs.readFile(path.join(run.dir, '.ai-hubrc.json'), 'utf8')) as { targets: string[] }).targets).toEqual(['codex']);
+    expect(await exists(path.join(run.dir, '.codex', 'agents'))).toBe(true);
+  });
+
+  it('6.3: doctor con codex declarado añade una fila informativa con sus límites y no cambia el código de salida', { timeout: 120_000 }, async () => {
+    const plain = await install([]);
+    const withCodexRun = await install(['--targets', [...TOOL_IDS, 'codex'].join(',')]);
+    dirs.push(plain.dir, withCodexRun.dir);
+    const doctor = async (dir: string) => {
+      const out: string[] = [];
+      const io: CliIO = { out: (line) => out.push(line), err: (line) => out.push(line) };
+      const code = await runCli(['doctor'], { cwd: dir, io, exec: fakeRunner().run });
+      return { code, out: out.join('\n') };
+    };
+    const a = await doctor(plain.dir);
+    const b = await doctor(withCodexRun.dir);
+    expect(a.out).toContain('5 destinos por defecto (claude, opencode, pi, cursor, copilot) + codex opt-in');
+    expect(a.out).not.toContain('targets:codex');
+    expect(b.out).toMatch(/targets:codex.*sin hooks, sin Spec Kit.*capacidades de agente no aplicadas/);
+    expect(b.code).toBe(a.code);
+  });
+});
+
+describe('advisor-shared-token-and-codex-init 6.4: el pre-prompt nombra Codex sin pedirle comandos de Spec Kit', () => {
+  it('Codex en la lista de clientes (es/en); la frase de Copilot y Codex en las dos lenguas; ninguna línea pide /speckit a Codex', async () => {
+    const { PRE_PROMPT } = await import('../src/cli/preprompt.js');
+    expect(PRE_PROMPT).toContain('(Claude Code, OpenCode, Pi, Cursor, Copilot o Codex)');
+    expect(PRE_PROMPT).toContain('(Claude Code, OpenCode, Pi, Cursor, Copilot or Codex)');
+    expect(PRE_PROMPT).toContain('En Copilot y Codex no hay comandos de Spec Kit: los pasos 4 y 5 se ejecutan en otro cliente o\npor la CLI.');
+    expect(PRE_PROMPT).toContain('Copilot and Codex have no Spec Kit commands: run steps 4 and 5 in another client or through the\nCLI.');
+    for (const line of PRE_PROMPT.split('\n')) {
+      if (line.includes('/speckit')) {
+        expect(line, line).not.toMatch(/codex/i);
+      }
+    }
   });
 });

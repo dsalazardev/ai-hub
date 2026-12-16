@@ -38,7 +38,45 @@ async function cli(argv: string[]): Promise<{ code: number; out: string }> {
   return { code, out: out.join('\n') };
 }
 
+/**
+ * Copias de specify-cli en la caché compartida cuyas extensiones empaquetadas (`core_pack/extensions/<id>`)
+ * perdieron sus comandos. La caché vive en el tmpdir y persiste entre corridas; si algo externo borra
+ * archivos dentro de ella, uv la sigue usando sin verificarla y specify registra las extensiones sin
+ * comandos. Eso es un fallo del entorno de prueba, no de la instalación (advisor-shared-token-and-codex-init 8.1).
+ */
+async function damagedSpecifyCopies(cache: string): Promise<string[]> {
+  const damaged: string[] = [];
+  const archives = await fs.readdir(path.join(cache, 'archive-v0')).catch(() => [] as string[]);
+  for (const archive of archives) {
+    // Rueda desempaquetada (raíz), entorno de Windows (Lib/site-packages) o POSIX (lib/pythonX.Y/site-packages).
+    const base = path.join(cache, 'archive-v0', archive);
+    const posix = (await fs.readdir(path.join(base, 'lib')).catch(() => [] as string[])).map((dir) =>
+      path.join(base, 'lib', dir, 'site-packages'),
+    );
+    for (const site of [base, path.join(base, 'Lib', 'site-packages'), ...posix]) {
+      const extensions = path.join(site, 'specify_cli', 'core_pack', 'extensions');
+      for (const extension of await fs.readdir(extensions).catch(() => [] as string[])) {
+        if (!(await fs.access(path.join(extensions, extension, 'extension.yml')).then(() => true, () => false))) {
+          continue;
+        }
+        const commands = await fs.readdir(path.join(extensions, extension, 'commands')).catch(() => [] as string[]);
+        if (!commands.some((name) => name.endsWith('.md'))) {
+          damaged.push(`${archive}/${extension}`);
+        }
+      }
+    }
+  }
+  return damaged;
+}
+
 beforeAll(async () => {
+  const damaged = await damagedSpecifyCopies(SHARED_CACHE);
+  if (damaged.length > 0) {
+    // La caché es solo de estas pruebas: se descarta entera y uv la reconstruye desde el índice.
+    // Una versión publicada sin comandos seguiría fallando con la caché nueva: la cobertura no se pierde.
+    console.warn(`speckit-real: caché de uv dañada (${damaged.join(', ')}); se descarta ${SHARED_CACHE}`);
+    await fs.rm(SHARED_CACHE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
   await fs.mkdir(SHARED_CACHE, { recursive: true });
   setEnv('UV_CACHE_DIR', SHARED_CACHE);
 });

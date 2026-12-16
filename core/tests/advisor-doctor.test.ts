@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { advisorDoctor } from '../src/advisor/doctor.js';
+import { credentialKeys } from '../src/advisor/credential.js';
 import { advisorProjectSkillFile, renderAdvisorProjectSkill } from '../src/advisor/profile.js';
 import { canonicalRoot } from '../src/control/root.js';
 import { loadManifestContext } from '../src/manifest/manifest.js';
@@ -167,5 +168,54 @@ describe('doctor: vigencia de la skill del advisor y clave sin hilos', () => {
     expect(bad?.ok).toBe(false);
     expect(bad?.detail).toContain('behaviour_value_invalid');
     expect(bad?.detail).not.toContain('#general');
+  });
+});
+
+describe('advisor-shared-token 3.2: advisor:credential toma el origen del registro y no lee .ai-hub/.env', () => {
+  async function grant(credential: 'own' | 'project' | null): Promise<void> {
+    const file = path.join(h.root, '.ai-hub', 'runs', 'control', 'state', 'advisor-local.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const record: Record<string, unknown> = { v: 1, level: 'local', checks: {}, riskAccepted: false, host: 'mi-host', hermesVersion: '0.23.0', verifiedAt: '' };
+    if (credential !== null) {
+      record.credential = credential;
+    }
+    await fs.writeFile(file, `${JSON.stringify(record)}\n`);
+  }
+  const credentialRow = async () => (await advisorDoctor(h.root, await manifest(), home, CURRENT)).find((row) => row.id === 'advisor:credential');
+
+  beforeEach(async () => {
+    const keys = credentialKeys((await manifest()).project.id);
+    await advisorProfile('hermes-advisor', `DISCORD_BOT_TOKEN=x\nDISCORD_ALLOWED_USERS=1\nDISCORD_ALLOWED_CHANNELS=2\n${keys.url}=http://127.0.0.1:9\n${keys.token}=${SENTINEL}\n`);
+  });
+
+  it('project: copia del token del proyecto, nombra --check para la rotación y --use-project-token para renovar', async () => {
+    await grant('project');
+    const row = await credentialRow();
+    expect(row?.ok).toBe(true);
+    expect(row?.detail).toContain('es una copia del token del proyecto (misma identidad en GitLab)');
+    expect(row?.detail).toContain('doctor no detecta si el token del proyecto rotó');
+    expect(row?.detail).toContain('ai-hub advisor enroll --check');
+    expect(row?.detail).toContain('ai-hub advisor enroll --use-project-token');
+    expect(JSON.stringify(row)).not.toContain(SENTINEL);
+  });
+
+  it('own, sin campo (registro de 0.21.0) y sin registro: presencia sin hablar de la copia', async () => {
+    await grant('own');
+    expect((await credentialRow())?.detail).toMatch(/presentes; token propio$/);
+    await grant(null);
+    expect((await credentialRow())?.detail).toMatch(/presentes; token propio$/);
+    await fs.rm(path.join(h.root, '.ai-hub', 'runs', 'control', 'state', 'advisor-local.json'));
+    const row = await credentialRow();
+    expect(row?.detail).toMatch(/presentes$/);
+    expect(row?.detail).not.toContain('copia');
+  });
+
+  it('con .ai-hub/.env ilegible la fila no cambia: doctor no lo lee para esta fila', async () => {
+    await grant('project');
+    const before = await credentialRow();
+    const envFile = path.join(h.root, '.ai-hub', '.env');
+    await fs.rm(envFile, { force: true });
+    await fs.mkdir(envFile);
+    expect(await credentialRow()).toEqual(before);
   });
 });

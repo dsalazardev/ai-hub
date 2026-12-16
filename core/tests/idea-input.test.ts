@@ -140,11 +140,14 @@ describe('idea-input fase 1 — fixtures de 0.13.0 (1.4)', () => {
     expect(await fs.readFile(path.join(FIXTURES, 'seed-heading.idea.txt'), 'utf8')).toMatch(/^## /);
   });
 
-  it('captura el pre-prompt de 0.13.0 con su SHA-256 y coincide con la plantilla actual', async () => {
+  it('captura el pre-prompt de 0.13.0 con su SHA-256; queda en la historia y la plantilla actual es la de Codex', async () => {
     const preprompt = await fs.readFile(path.join(FIXTURES, 'pre-prompt.md'));
     const recorded = (await fs.readFile(path.join(FIXTURES, 'pre-prompt.sha256'), 'utf8')).trim();
     expect(sha(preprompt)).toBe(recorded);
-    expect(sha(PRE_PROMPT)).toBe(recorded);
+    // advisor-shared-token-and-codex-init 6.4: la plantilla cambió (Codex); la de 0.13.0 sigue actualizándose.
+    expect(PRE_PROMPT_HISTORY).toContain(recorded);
+    expect(sha(PRE_PROMPT)).toBe('c20834a38c15babd7c3b03b061f4c4f2919e21e5047e0e76382dce02382f1a76');
+    expect(sha(PRE_PROMPT)).not.toBe(recorded);
   });
 });
 
@@ -1090,7 +1093,7 @@ describe('idea-input fase 5 — pre-prompt con tres vías sobre .scaffold.json (
     expect(sha(legacy)).toBe(recorded);
     expect(PRE_PROMPT_HISTORY).toContain(sha(PRE_PROMPT));
     expect(PRE_PROMPT_HISTORY).toContain(recorded);
-    expect(new Set(PRE_PROMPT_HISTORY).size).toBe(2);
+    expect(new Set(PRE_PROMPT_HISTORY).size).toBe(3);
   });
 
   it('un pre-prompt de 0.7.0 sin editar y sin registrar se actualiza a la plantilla actual', async () => {

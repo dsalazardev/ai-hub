@@ -6,7 +6,7 @@ import { tokenOwner } from '../control/onboard.js';
 import { envList } from '../control/profile-env.js';
 import { shellRow, type ShellHost } from '../control/shell.js';
 import { advisorWritesSupported, resolveProject, trackerDescriptor, type TrackerFetch } from '../control/tracker.js';
-import { LOCAL_CHECK_IDS, type LocalCheckId } from './capabilities.js';
+import { LOCAL_CHECK_IDS, type CredentialSource, type LocalCheckId } from './capabilities.js';
 import { advisorCredential, credentialKeys, readAdvisorEnv } from './credential.js';
 import { ADVISOR_SKILL } from './profile.js';
 
@@ -35,7 +35,12 @@ export interface LocalCheckInput {
 export interface LocalCheckResult {
   checks: Record<LocalCheckId, boolean>;
   details: Record<LocalCheckId, string>;
+  /** `project` si la credencial es igual al token del tracker de `.ai-hub/.env` (D3); `own` en otro caso. */
+  source: CredentialSource;
 }
+
+/** Prefijo de las claves de credencial del advisor: compartir el token entre proyectos del mismo advisor está permitido. */
+const TRACKER_TOKEN_PREFIX = 'AI_HUB_TRACKER_TOKEN_';
 
 async function profileEnvs(home: string, own: string): Promise<Array<[string, Record<string, string>]>> {
   const envs: Array<[string, Record<string, string>]> = [['default', await fs.readFile(path.join(home, '.env'), 'utf8').then(parseDotenv, () => ({}))]];
@@ -82,24 +87,31 @@ export async function runLocalChecks(input: LocalCheckInput): Promise<LocalCheck
   const credential = advisorCredential(env, projectId);
   set('credential_present', credential !== null, credential !== null ? `${keys.url} y ${keys.token} presentes` : `falta ${keys.url} o ${keys.token} en el .env del advisor · ai-hub advisor enroll --tracker-token-stdin`);
 
+  // D2 (advisor-shared-token-and-codex-init): igual al token del proyecto o a otra credencial de tracker del mismo
+  // advisor pasa; igual a otra clave del advisor o a cualquier valor de otro perfil (incluido `default`) falla.
   let reuse: string | null = null;
+  const harnessToken = manifest.tracker ? input.harnessEnv?.[manifest.tracker.tokenEnv]?.trim() : undefined;
+  const source: CredentialSource = credential !== null && Boolean(harnessToken) && harnessToken === credential.token ? 'project' : 'own';
   if (credential !== null) {
-    const harnessToken = manifest.tracker ? input.harnessEnv?.[manifest.tracker.tokenEnv]?.trim() : undefined;
-    if (harnessToken && harnessToken === credential.token) {
-      reuse = 'es el token del tracker del proyecto (.ai-hub/.env)';
-    } else {
-      for (const [name, values] of await profileEnvs(home, advisorProfile)) {
-        if (Object.values(values).some((value) => value.trim() === credential.token)) {
-          reuse = `es un valor del .env del perfil ${name}`;
-          break;
-        }
-      }
-      if (reuse === null && Object.entries(env).some(([key, value]) => key !== keys.token && value.trim() === credential.token)) {
-        reuse = 'se repite en otra clave del .env del advisor';
+    for (const [name, values] of await profileEnvs(home, advisorProfile)) {
+      if (Object.values(values).some((value) => value.trim() === credential.token)) {
+        reuse = `es un valor del .env del perfil ${name}`;
+        break;
       }
     }
+    if (reuse === null && Object.entries(env).some(([key, value]) => key !== keys.token && !key.startsWith(TRACKER_TOKEN_PREFIX) && value.trim() === credential.token)) {
+      reuse = 'se repite en otra clave del .env del advisor';
+    }
   }
-  set('credential_reuse', reuse === null, reuse === null ? 'credencial propia del advisor (distinta del token del proyecto y de los demás perfiles)' : `la credencial del advisor ${reuse}; crea un token propio para el advisor (compartirlo no está soportado)`);
+  set(
+    'credential_reuse',
+    reuse === null,
+    reuse === null
+      ? source === 'project'
+        ? 'credencial del advisor: copia del token del tracker del proyecto (.ai-hub/.env)'
+        : 'credencial propia del advisor, que no repite otro perfil ni otra clave del advisor'
+      : `la credencial del advisor ${reuse}; usa el token del proyecto (ai-hub advisor enroll --use-project-token) o un token que no sea de otro perfil (--tracker-token-stdin)`,
+  );
 
   const managed = [
     path.join(home, 'profiles', advisorProfile, 'SOUL.md'),
@@ -142,7 +154,7 @@ export async function runLocalChecks(input: LocalCheckInput): Promise<LocalCheck
       set(id, false, 'sin comprobar');
     }
   }
-  return { checks, details };
+  return { checks, details, source };
 }
 
 /** `credential_online` (solo con `--online`): `GET /projects/<segmento>` con la credencial del advisor responde 200. */

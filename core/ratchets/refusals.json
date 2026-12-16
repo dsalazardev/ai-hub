@@ -37,6 +37,21 @@
   {
     "file": "advisor/cli.ts",
     "emitter": "io.err",
+    "template": "advisor: --use-project-token y --tracker-token-stdin no se combinan: elige la copia del token del proyecto o un token propio; no se escribió nada"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: --use-project-token: {}; no se escribió la credencial"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: --use-project-token: {}; no se escribió nada"
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
     "template": "advisor: {}"
   },
   {
@@ -73,6 +88,11 @@
     "file": "advisor/cli.ts",
     "emitter": "io.err",
     "template": "advisor: falta manifest.control con canal y aprobadores; conecta primero el plano de control (ai-hub init o ai-hub control enroll). No se escribió nada."
+  },
+  {
+    "file": "advisor/cli.ts",
+    "emitter": "io.err",
+    "template": "advisor: falta una URL http(s) del tracker ({} en .ai-hub/.env o --tracker-url <url>); no se guardó la credencial"
   },
   {
     "file": "advisor/cli.ts",

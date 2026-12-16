@@ -4,6 +4,13 @@ import type { AgentFormat } from '../agents/header.js';
 export const TOOL_IDS = ['claude', 'opencode', 'pi', 'cursor', 'copilot'] as const;
 /** Todos los destinos que el motor sabe proyectar; `codex` es opt-in (R-089): se declara en `targets`. */
 export const ALL_TOOL_IDS = [...TOOL_IDS, 'codex'] as const;
+/**
+ * Destinos que ofrece el menú de `init` (advisor-shared-token-and-codex-init D7, vía a): los cinco por defecto más
+ * `codex`, que aparece siempre desmarcado y con sus límites. `TOOL_IDS` sigue siendo la lista por defecto.
+ */
+export const SELECTABLE_TOOL_IDS: readonly ToolId[] = [...TOOL_IDS, 'codex'];
+/** Límites de Codex que se nombran donde se ofrece (menú, `doctor`, pre-prompt). */
+export const CODEX_LIMITS = 'sin hooks ni Spec Kit; instrucciones en AGENTS.md';
 
 export type ToolId = (typeof ALL_TOOL_IDS)[number];
 

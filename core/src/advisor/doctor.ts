@@ -16,7 +16,7 @@ import { mergeBehaviourKey, noThreadNote, NO_THREAD_KEY } from './threads.js';
 
 /**
  * Filas de `doctor` para el advisor (named-hermes-profiles 8.5; installation-context-and-advisor-write 4.4):
- * - inscrito: raíz registrada en la skill del proyecto, bash, credencial propia por presencia, nivel (activo con la
+ * - inscrito: raíz registrada en la skill del proyecto, bash, credencial del tracker por presencia (con su origen), nivel (activo con la
  *   etiqueta del nivel local, o inerte con la primera condición que falta) y cada capacidad con su motivo; las claves
  *   del `.env` solo por presencia;
  * - declarado en `manifest.advisor` sin perfil: falla nombrando `ai-hub advisor enroll`;
@@ -63,11 +63,18 @@ export async function advisorDoctor(
     },
   ];
   const keys = credentialKeys(manifest.project.id);
-  // La credencial propia es opcional (el advisor inerte es una instalación válida): se informa sin fallar.
+  // La credencial es opcional (el advisor inerte es una instalación válida): se informa sin fallar. Solo presencia: el
+  // origen sale del registro local y `doctor` nunca lee `.ai-hub/.env` (advisor-shared-token-and-codex-init D4). Limitación
+  // aceptada: no sabe si la copia del token del proyecto está desactualizada; eso lo detecta `advisor enroll --check`.
+  const present = advisorCredential(env, manifest.project.id) !== null;
   rows.push({
     id: 'advisor:credential',
     ok: true,
-    detail: advisorCredential(env, manifest.project.id) ? `credencial del tracker del advisor: ${keys.url} y ${keys.token} presentes` : `credencial del tracker del advisor: falta (advisor inerte) · ${ADVISOR_ACTION}`,
+    detail: !present
+      ? `credencial del tracker del advisor: falta (advisor inerte) · ${ADVISOR_ACTION}`
+      : capabilities.source === 'project'
+        ? `credencial del tracker del advisor: ${keys.url} y ${keys.token} presentes; es una copia del token del proyecto (misma identidad en GitLab). doctor no detecta si el token del proyecto rotó: ${ADVISOR_ACTION} --check lo compara y ${ADVISOR_ACTION} --use-project-token renueva la copia`
+        : `credencial del tracker del advisor: ${keys.url} y ${keys.token} presentes${capabilities.source === 'own' ? '; token propio' : ''}`,
   });
   const skillFile = advisorProjectSkillFile(home, profile, manifest.project.id);
   const recorded = await recordedRepo(skillFile);

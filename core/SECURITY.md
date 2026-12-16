@@ -47,7 +47,7 @@ never lets a line break submit. For non-interactive runs, `--idea-file` is the s
 
 | Surface | What it does | Guarantees |
 |---|---|---|
-| `init` / `install` / `sync` | Write `.ai-hub/` and the agent destinations of the selected targets | Never write credentials on their own: only the two opt-in steps of `init` listed in «Credentials the package writes» do, and only with what the person types; never overwrite a file the project edited; snapshot before risky steps |
+| `init` / `install` / `sync` | Write `.ai-hub/` and the agent destinations of the selected targets | Never write credentials on their own: only the opt-in steps listed in «Credentials the package writes» do, with what the person types or the advisor copy of the project tracker token; never overwrite a file the project edited; snapshot before risky steps |
 | Host hooks (`ai-hub hook pre\|post\|stop`) | Run on every shell command and edit of Claude Code and OpenCode | Fail open on any error; `guardMode: shadow` by default; the post hook reports, never reverts |
 | Git hooks (`hooks install`) | `pre-commit` / `post-merge` | Exit 0 when `npx` is missing; never block because the harness is absent |
 | `.ai-hub/.env` | Local credentials of the harness | Ignored by git from `init`; excluded from snapshots; only presence of keys is checked; the token is only typed by the person in the interactive assistant |
@@ -132,12 +132,14 @@ Everything the installation leaves in Hermes, outside the repository, has a reti
 ## Credentials the package writes
 
 The package never creates a credential and never writes one on its own. Two opt-in steps of `ai-hub init` write
-exactly what the person types, and nothing else writes a credential:
+exactly what the person types, and the advisor write access copies the project tracker token the person already
+typed (or stores an own token piped on standard input); nothing else writes a credential:
 
 | Credential | Written by | Authorized by | Lives in | Ignore rule | Printed or logged |
 |---|---|---|---|---|---|
 | `GITLAB_TOKEN` (with `GITLAB_URL`) | The tracker step of the interactive assistant (`interactive-onboarding`) | The person at the terminal, accepting the step and typing the token in a masked prompt | `.ai-hub/.env` of the project, with owner-only mode where supported; an existing file is never overwritten | `.ai-hub/.env` is ignored by git from `init` and excluded from snapshots | Never printed nor logged; `doctor` checks presence only, and `doctor --online` shows a redacted identity |
 | `DISCORD_BOT_TOKEN` (with `DISCORD_ALLOWED_USERS`, `DISCORD_ALLOWED_CHANNELS`, `DISCORD_HOME_CHANNEL`) | The control step of `init` (`control-onboarding`): interactive, or `--connect-hermes` with `--discord-token-stdin` | The person, accepting the step and typing the token (masked prompt) or piping it on standard input; never as a flag value | `.env` of the Hermes control profile, `hermes-control` by default (outside the repository), atomic write with owner-only mode where supported | Outside the repository; never in `.ai-hub/.env`, `manifest.yaml`, the plan or git | Never printed nor logged; Hermes output shown on a failure is redacted (profile values, the typed token, secret lines, URL credentials) |
+| `AI_HUB_TRACKER_URL_<ID>` and `AI_HUB_TRACKER_TOKEN_<ID>` (the advisor tracker credential of one project) | `ai-hub advisor enroll` and the control step of `init` (`hermes-advisor`): an automatic **copy** of the project tracker token of `.ai-hub/.env` when the advisor has none for the project, or an own token with `--tracker-token-stdin`; `--use-project-token` replaces or renews the copy | The owner's decision to reuse the project token (no per-install question), applied only when the write access is requested: a terminal, a step flag or the control step of `init`; never by an unattended run without flags, and an existing credential is never replaced on its own | `.env` of the Hermes advisor profile (outside the repository), merged by key; the source of truth stays `.ai-hub/.env`, read in memory only by `advisor enroll` and `--check`; `draft` and `confirm` never load it | Outside the repository; never in `manifest.yaml`, the plan or git; the local record stores only the source (`own` or `project`) | Never printed nor logged. A copy shares the project's identity and scope in GitLab, and revoking the project token revokes the advisor too; it is not isolation. A rotated project token is not followed: `advisor enroll --check` warns and `--use-project-token` renews; `doctor` checks presence only (accepted limitation) |
 
 **Behaviour keys are not credentials.** Besides the credentials above, the package writes to a Hermes profile `.env`
 only keys from a closed allowlist of behaviour keys, enforced in code (`core/src/advisor/threads.ts`). Today it holds

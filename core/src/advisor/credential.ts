@@ -3,11 +3,17 @@ import path from 'node:path';
 import { parseDotenv } from '../env/dotenv.js';
 
 /**
- * Credencial propia del advisor por proyecto (installation-context-and-advisor-write D6; hermes-advisor › Advisor
- * credentials and storage are separate from control). Vive solo en el `.env` del perfil del advisor, con las claves
+ * Credencial del tracker del advisor por proyecto (hermes-advisor › Advisor credentials and storage are separate from
+ * control; advisor-shared-token-and-codex-init D1). Es una copia automática del token del tracker del proyecto o un
+ * token propio entrado por `--tracker-token-stdin`. La fuente de verdad del token del proyecto es `.ai-hub/.env`;
+ * `advisor enroll` (y `--check`) lo leen en memoria para copiar o comparar, y los comandos de runtime (`draft`,
+ * `confirm`) nunca cargan ese archivo: usan solo esta copia. Vive en el `.env` del perfil del advisor, con las claves
  * `AI_HUB_TRACKER_URL_<ID>` y `AI_HUB_TRACKER_TOKEN_<ID>`; `<ID>` es el id del proyecto en mayúsculas con `-` → `_`.
- * Los ids cumplen `^[a-z][a-z0-9-]*$`, así que la correspondencia es inyectiva. Compartir el token del proyecto no está
- * soportado: el check `credential_reuse` falla ante cualquier igualdad. El valor nunca se imprime.
+ * Los ids cumplen `^[a-z][a-z0-9-]*import fs from 'node:fs/promises';
+import path from 'node:path';
+import { parseDotenv } from '../env/dotenv.js';
+
+, así que la correspondencia es inyectiva. El valor nunca se imprime.
  */
 
 export function credentialKeys(projectId: string): { url: string; token: string } {

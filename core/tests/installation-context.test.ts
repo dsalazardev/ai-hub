@@ -470,12 +470,15 @@ describe('advisor: nivel local, draft y confirm contra el tracker falso (3–5)'
     expect([await treeHash(h.root), await treeHash(hermes.home)]).toEqual(before);
   });
 
-  it('credential_reuse: el token del proyecto como credencial del advisor deja el advisor inerte', async () => {
+  it('advisor-shared-token 1.2/2.3: el token del proyecto entrado por stdin pasa credential_reuse y queda con origen project', async () => {
     const harnessToken = /GITLAB_TOKEN=(.*)/.exec(await fs.readFile(path.join(h.root, '.ai-hub', '.env'), 'utf8'))?.[1] ?? '';
     const result = await advisor([...ACCEPT, '--tracker-url', tracker.url], `${OTHER_TOKEN}\n${harnessToken}\n`);
-    expect(result.code).toBe(0);
-    expect(result.out.join('\n')).toContain('advisor: inerte (credential_reuse');
+    expect(result.code, result.text).toBe(0);
+    expect(result.out).toContain(`advisor: ${ACTIVE_LABEL} (issue_create, issue_note), con la identidad del proyecto en GitLab`);
+    expect(result.text).not.toContain('credential_reuse');
     expect(result.text).not.toContain(harnessToken);
+    const grant = JSON.parse(await fs.readFile(path.join(h.root, ...LOCAL_GRANT_FILE.split('/')), 'utf8')) as LocalGrantRecord;
+    expect(grant.credential).toBe('project');
   });
 
   it('draft y confirm: issue en grp%2Fsub%2Fdemo con ai::todo y nota de origen; el token no queda en ninguna salida ni archivo', async () => {
@@ -847,7 +850,10 @@ describe('checks locales uno a uno (4.2) y credencial (3.2)', () => {
       await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace(/AI_HUB_TRACKER_TOKEN_DEMO=.*\n/, ''));
       return {};
     }],
-    ['credential_reuse', async () => ({ harnessEnv: { GITLAB_TOKEN: ADVISOR_TOKEN } })],
+    ['credential_reuse', async () => {
+      await fs.appendFile(path.join(home, 'profiles', 'pepito', '.env'), `OTRA_CLAVE=${ADVISOR_TOKEN}\n`);
+      return {};
+    }],
     ['no_control_path', async () => {
       await fs.writeFile(path.join(home, 'profiles', 'pepito', 'SOUL.md'), `lee ${path.join(home, 'profiles', 'gato', '.env')}\n`);
       return {};
@@ -876,6 +882,61 @@ describe('checks locales uno a uno (4.2) y credencial (3.2)', () => {
       expect(JSON.stringify(result)).not.toContain(OTHER_TOKEN);
     });
   }
+
+  it('advisor-shared-token 1.2: igual al token del proyecto pasa con origen project, sin valores', async () => {
+    const result = await checksWith({ harnessEnv: { GITLAB_TOKEN: ADVISOR_TOKEN } });
+    expect(result.checks.credential_reuse, result.details.credential_reuse).toBe(true);
+    expect(result.source).toBe('project');
+    expect(result.details.credential_reuse).not.toContain('crea un token propio');
+    expect(JSON.stringify(result)).not.toContain(ADVISOR_TOKEN);
+  });
+
+  it('advisor-shared-token 1.2: un token distinto del del proyecto queda con origen own', async () => {
+    const result = await checksWith();
+    expect(result.checks.credential_reuse).toBe(true);
+    expect(result.source).toBe('own');
+  });
+
+  it('advisor-shared-token 1.2: igual a DISCORD_BOT_TOKEN del advisor falla, sin valores', async () => {
+    const file = path.join(home, 'profiles', 'pepito', '.env');
+    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace(/DISCORD_BOT_TOKEN=.*\n/, `DISCORD_BOT_TOKEN=${ADVISOR_TOKEN}\n`));
+    const result = await checksWith({ harnessEnv: { GITLAB_TOKEN: ADVISOR_TOKEN } });
+    expect(result.checks.credential_reuse).toBe(false);
+    expect(result.details.credential_reuse).toContain('otra clave del .env del advisor');
+    expect(result.details.credential_reuse).not.toContain('crea un token propio');
+    expect(JSON.stringify(result)).not.toContain(ADVISOR_TOKEN);
+  });
+
+  it('advisor-shared-token 1.2: dos proyectos del mismo advisor con el mismo token pasan', async () => {
+    await fs.appendFile(path.join(home, 'profiles', 'pepito', '.env'), `AI_HUB_TRACKER_URL_OTRO=http://127.0.0.1:9\nAI_HUB_TRACKER_TOKEN_OTRO=${ADVISOR_TOKEN}\n`);
+    const result = await checksWith({ harnessEnv: { GITLAB_TOKEN: ADVISOR_TOKEN } });
+    expect(result.checks.credential_reuse, result.details.credential_reuse).toBe(true);
+    expect(result.source).toBe('project');
+  });
+
+  it('advisor-shared-token 1.2: el token del proyecto que también está en otro perfil (default) falla', async () => {
+    await fs.writeFile(path.join(home, '.env'), `GITLAB_TOKEN=${ADVISOR_TOKEN}\n`);
+    const result = await checksWith({ harnessEnv: { GITLAB_TOKEN: ADVISOR_TOKEN } });
+    expect(result.checks.credential_reuse).toBe(false);
+    expect(result.details.credential_reuse).toContain('perfil default');
+    expect(JSON.stringify(result)).not.toContain(ADVISOR_TOKEN);
+  });
+
+  it('advisor-shared-token 1.2: sin credencial falla credential_present y el motivo es credential_missing', async () => {
+    const file = path.join(home, 'profiles', 'pepito', '.env');
+    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace(/AI_HUB_TRACKER_TOKEN_DEMO=.*\n/, ''));
+    const result = await checksWith();
+    expect(result.checks.credential_present).toBe(false);
+    const manifest = (await loadManifestContext(h.root)).manifest;
+    const report = evaluateCapabilities({
+      manifest,
+      grant: { v: 1, level: 'local', checks: result.checks, riskAccepted: true, credential: result.source, host: 'h', hermesVersion: '0.23.0', verifiedAt: '' },
+      isolation: null,
+      current: { host: 'h', hermesVersion: '0.23.0' },
+    });
+    expect(report.inert?.code).toBe('credential_missing');
+    expect(report.inert?.action.startsWith('ai-hub advisor enroll')).toBe(true);
+  });
 
   it('el token igual a un valor de otro perfil también es credential_reuse', async () => {
     await fs.appendFile(path.join(home, 'profiles', 'gato', '.env'), `CUALQUIERA=${ADVISOR_TOKEN}\n`);
@@ -956,7 +1017,7 @@ describe('almacén y token del control (5.2, 2.3)', () => {
   });
 });
 
-describe('init interactivo: acceso de escritura y resumen (6.1, 6.2)', () => {
+describe('init interactivo: acceso de escritura y resumen (6.1, 6.2; advisor-shared-token 4.1, 4.2)', () => {
   let h: Harness;
   let hermes: FakeHermes;
   beforeEach(async () => {
@@ -971,55 +1032,309 @@ describe('init interactivo: acceso de escritura y resumen (6.1, 6.2)', () => {
     await h.dispose();
   });
 
-  async function initWith(trackerToken: string, risk: boolean | null, capabilities: string[] = ['issue_create', 'issue_note']) {
-    const replies: Array<string | boolean | null> = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, trackerToken];
-    if (trackerToken !== '' && risk !== null) {
-      replies.push(risk);
+  const harnessEnvFile = () => path.join(h.root, '.ai-hub', '.env');
+  const advisorEnv = () => readAdvisorEnv(hermes.home, 'pepito');
+
+  /** Sin pregunta de token del tracker: tras el bot del advisor vienen las capacidades (lista) y, si hay alguna, el riesgo. */
+  async function initWith(capabilities: string[] | null, risk: boolean | null) {
+    const replies: Array<string | boolean | null | string[]> = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN];
+    if (capabilities !== null) {
+      replies.push(capabilities);
+      if (capabilities.length > 0 && risk !== null) {
+        replies.push(risk);
+      }
     }
     replies.push(CHANNEL, APPROVER, '', '');
     const script = scripted(replies);
-    script.prompts.multiselect = async (message) => {
-      script.asked.push(`multiselect:${message}`);
-      return capabilities;
-    };
     const sink = { out: [] as string[], err: [] as string[] };
     const result = await runControlStep(script.prompts, stepContext(h, sink, { controlHost: hermes.host, discordFetch: fakeDiscord().fetch }), null);
     const check = await run(h, hermes, fakeDiscord(), ['enroll', '--check']);
     return { ...result, out: sink.out, asked: script.asked, text: [...sink.out, ...sink.err, ...script.notes].join('\n'), check };
   }
 
-  it('todo aceptado: el resumen dice activo con sus capacidades, igual que advisor enroll --check', async () => {
-    const result = await initWith(ADVISOR_TOKEN, true);
+  /** Solo se pidieron enmascarados los dos bots; ninguna pregunta de token del tracker ni sí/no de reutilización. */
+  function noTrackerQuestion(asked: string[]): void {
+    expect(asked.filter((item) => item.startsWith('password:'))).toHaveLength(2);
+    expect(asked.filter((item) => /tracker/i.test(item) && (item.startsWith('password:') || item.startsWith('text:')))).toEqual([]);
+    expect(asked.filter((item) => item.startsWith('confirm:') && /reutiliz|token/i.test(item))).toEqual([]);
+  }
+
+  it('todo aceptado: copia el token del proyecto sin preguntar; activo con la identidad del proyecto, igual que --check', async () => {
+    const harnessBefore = await fs.readFile(harnessEnvFile());
+    const result = await initWith(['issue_create', 'issue_note'], true);
     expect(result.code, result.text).toBe(0);
-    expect(result.out).toContain(`advisor: pepito (${ACTIVE_LABEL}: issue_create, issue_note)`);
-    expect(result.out.at(-1)).toContain(`${ACTIVE_LABEL}: issue_create, issue_note) · job gato-poll-demo`);
+    noTrackerQuestion(result.asked);
+    const afterBots = result.asked.findIndex((item) => item.startsWith('password:')) + 2;
+    expect(result.asked[afterBots]).toMatch(/^multiselect:Capacidades del advisor/);
+    expect(result.out).toContain(`advisor: pepito (${ACTIVE_LABEL}: issue_create, issue_note, con la identidad del proyecto en GitLab)`);
+    expect(result.out.at(-1)).toContain(`${ACTIVE_LABEL}: issue_create, issue_note, con la identidad del proyecto en GitLab) · job gato-poll-demo`);
     expect(result.check.out.join('\n')).toContain(`nivel: ${ACTIVE_LABEL}`);
-    expect(result.text).not.toContain(ADVISOR_TOKEN);
-    expect(result.asked.some((item) => item.startsWith('multiselect:'))).toBe(true);
+    expect((await advisorEnv())[credentialKeys('demo').token] === TOKEN_SENTINEL).toBe(true);
+    const grant = JSON.parse(await fs.readFile(path.join(h.root, ...LOCAL_GRANT_FILE.split('/')), 'utf8')) as LocalGrantRecord;
+    expect(grant.credential).toBe('project');
+    expect(await fs.readFile(harnessEnvFile())).toEqual(harnessBefore);
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+    expect(result.check.text).not.toContain(TOKEN_SENTINEL);
+    expect(result.report?.state).toBe('completada');
   });
 
   it('sin aceptar el riesgo: inerte con risk_not_accepted, igual que --check', async () => {
-    const result = await initWith(ADVISOR_TOKEN, false);
+    const result = await initWith(['issue_create', 'issue_note'], false);
     expect(result.code, result.text).toBe(0);
+    noTrackerQuestion(result.asked);
     expect(result.out).toContain('advisor: pepito (inerte: risk_not_accepted · ai-hub advisor enroll)');
     expect(result.check.out.join('\n')).toMatch(/nivel: inerte \(falta aceptar el riesgo/);
   });
 
-  it('la credencial del advisor igual al token del proyecto: inerte con credential_reuse, igual que --check', async () => {
-    const result = await initWith(TOKEN_SENTINEL, true);
+  it('capacidades y riesgo saltados: la copia queda escrita, el advisor inscrito e inerte y el control completada', async () => {
+    const result = await initWith([], null);
     expect(result.code, result.text).toBe(0);
-    expect(result.out).toContain('advisor: pepito (inerte: credential_reuse · ai-hub advisor enroll)');
-    expect(result.check.out.join('\n')).toMatch(/nivel: inerte \(credential_reuse/);
+    noTrackerQuestion(result.asked);
+    expect(result.asked.some((item) => item.startsWith('confirm:'))).toBe(false);
+    expect(result.out).toContain('advisor: pepito (inscrito, inerte hasta verificar el aislamiento)');
+    expect((await advisorEnv())[credentialKeys('demo').token] === TOKEN_SENTINEL).toBe(true);
+    expect((await loadManifestContext(h.root)).manifest.advisor?.capabilities).toBeUndefined();
+    expect(result.report?.state).toBe('completada');
     expect(result.text).not.toContain(TOKEN_SENTINEL);
   });
 
-  it('credencial vacía: se saltan las tres preguntas, el advisor queda inscrito e inerte y no hay capacidades', async () => {
-    const result = await initWith('', null);
+  it('sin token del proyecto: ninguna pregunta de escritura; inerte nombrando configurar el tracker, --use-project-token y --tracker-token-stdin', async () => {
+    await fs.writeFile(harnessEnvFile(), (await fs.readFile(harnessEnvFile(), 'utf8')).replace(/GITLAB_TOKEN=.*\n/, ''));
+    const result = await initWith(null, null);
     expect(result.code, result.text).toBe(0);
-    expect(result.out).toContain('advisor: pepito (inscrito, inerte hasta verificar el aislamiento)');
+    noTrackerQuestion(result.asked);
     expect(result.asked.some((item) => item.startsWith('multiselect:'))).toBe(false);
-    expect((await loadManifestContext(h.root)).manifest.advisor?.capabilities).toBeUndefined();
+    expect(result.asked.some((item) => item.startsWith('confirm:'))).toBe(false);
+    const summary = result.out.at(-1) ?? '';
+    expect(summary).toContain('configura el tracker y después ai-hub advisor enroll --use-project-token');
+    expect(summary).toContain('ai-hub advisor enroll --tracker-token-stdin');
+    expect((await advisorEnv())[credentialKeys('demo').token]).toBeUndefined();
     expect(result.report?.state).toBe('completada');
+  });
+
+  it('una credencial del advisor que ya existe no se pisa: queda byte a byte y se nombra --use-project-token', async () => {
+    const dir = profileHome(hermes.home, 'pepito');
+    await fs.mkdir(dir, { recursive: true });
+    const keys = credentialKeys('demo');
+    await fs.writeFile(path.join(dir, '.env'), `${keys.url}=http://127.0.0.1:9\n${keys.token}=${ADVISOR_TOKEN}\n`);
+    const result = await initWith(['issue_create', 'issue_note'], true);
+    expect(result.code, result.text).toBe(0);
+    noTrackerQuestion(result.asked);
+    const env = await advisorEnv();
+    expect(env[keys.token] === ADVISOR_TOKEN).toBe(true);
+    expect(env[keys.url]).toBe('http://127.0.0.1:9');
+    expect(result.text).toContain('ai-hub advisor enroll --use-project-token');
+    expect(result.text).not.toContain(ADVISOR_TOKEN);
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('--yes --connect-hermes no hace preguntas de escritura y no procesa las banderas de advisor enroll', async () => {
+    await fs.rm(profileHome(hermes.home, 'hermes-control'), { recursive: true, force: true });
+    const sink = { out: [] as string[], err: [] as string[] };
+    const argv = ['--preset-only', '--yes', '--connect-hermes', '--advisor-pending', '--discord-channel', CHANNEL, '--approver', APPROVER, '--discord-token-stdin', '--use-project-token', '--capabilities', 'issue_create', '--accept-shared-user-risk'];
+    const asked: string[] = [];
+    const prompts = scripted([]).prompts;
+    await cmdInit(parseArgs(argv), {
+      ...stepContext(h, sink),
+      controlHost: hermes.host,
+      discordFetch: fakeDiscord().fetch,
+      stdin: async () => `${BOT_TOKEN}\n`,
+      assistantPrompts: { ...prompts, multiselect: async (message) => (asked.push(message), null), confirm: async (message) => (asked.push(message), null), password: async (message) => (asked.push(message), null) },
+    });
+    expect(asked).toEqual([]);
+    expect((await advisorEnv())[credentialKeys('demo').token]).toBeUndefined();
+    expect((await loadManifestContext(h.root)).manifest.advisor?.capabilities).toBeUndefined();
+    await expect(fs.access(path.join(h.root, ...LOCAL_GRANT_FILE.split('/')))).rejects.toThrow();
+    expect([...sink.out, ...sink.err].join('\n')).not.toContain(TOKEN_SENTINEL);
+  });
+});
+
+describe('advisor-shared-token: copia automática del token del proyecto en advisor enroll (2.1–2.4, 3.1)', () => {
+  let h: Harness;
+  let hermes: FakeHermes;
+  let discord: FakeDiscord;
+  const harnessEnvFile = () => path.join(h.root, '.ai-hub', '.env');
+  const advisorEnvFile = () => path.join(profileHome(hermes.home, 'hermes-advisor'), '.env');
+  const keys = credentialKeys('demo');
+  const advisor = (argv: string[], stdin = '') => run(h, hermes, discord, argv, stdin);
+  /** `advisor enroll` en una terminal con prompts guionizados. */
+  async function terminal(argv: string[], replies: Array<string | boolean | null | string[]>, stdin = '') {
+    const script = scripted(replies);
+    const sink = { out: [] as string[], err: [] as string[] };
+    const code = await cmdAdvisor(
+      parseArgs(argv),
+      stepContext(h, sink, { controlHost: hermes.host, discordFetch: discord.fetch, stdin: async () => stdin, interactive: true, assistantPrompts: script.prompts }),
+    );
+    return { code, out: sink.out, err: sink.err, asked: script.asked, text: [...sink.out, ...sink.err].join('\n') };
+  }
+  const grant = async () => JSON.parse(await fs.readFile(path.join(h.root, ...LOCAL_GRANT_FILE.split('/')), 'utf8')) as LocalGrantRecord;
+  const dropProjectToken = async () => fs.writeFile(harnessEnvFile(), (await fs.readFile(harnessEnvFile(), 'utf8')).replace(/GITLAB_TOKEN=.*\n/, ''));
+
+  beforeEach(async () => {
+    h = await project();
+    hermes = await outsideHermes();
+    discord = fakeDiscord();
+    advisorDeps.trackerFetch = undefined;
+  });
+  afterEach(async () => {
+    advisorDeps.trackerFetch = undefined;
+    await h.dispose();
+  });
+
+  it('2.1: en una terminal copia el token sin prompts.password ni sí/no; la primera pregunta es la de capacidades', async () => {
+    const harnessBefore = await fs.readFile(harnessEnvFile());
+    const result = await terminal(['enroll', '--discord-token-stdin'], [['issue_create', 'issue_note'], true], `${OTHER_TOKEN}\n`);
+    expect(result.code, result.text).toBe(0);
+    expect(result.asked.filter((item) => item.startsWith('password:'))).toEqual([]);
+    expect(result.asked[0]).toMatch(/^multiselect:Capacidades del advisor/);
+    expect(result.asked.filter((item) => item.startsWith('confirm:'))).toHaveLength(1);
+    expect(result.asked.filter((item) => item.startsWith('confirm:') && /reutiliz|token/i.test(item))).toEqual([]);
+    const env = await readAdvisorEnv(hermes.home, 'hermes-advisor');
+    expect(env[keys.token] === TOKEN_SENTINEL).toBe(true);
+    expect(env[keys.url]).toBe('https://gitlab.example.test');
+    expect((await grant()).credential).toBe('project');
+    expect(result.out).toContain(`advisor: ${ACTIVE_LABEL} (issue_create, issue_note), con la identidad del proyecto en GitLab`);
+    expect(await fs.readFile(harnessEnvFile())).toEqual(harnessBefore);
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('2.1: una credencial propia existente queda byte a byte y se nombra --use-project-token; el origen sigue own', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin', '--tracker-token-stdin', '--tracker-url', 'http://127.0.0.1:9'], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`)).code).toBe(0);
+    const before = await fs.readFile(advisorEnvFile());
+    const result = await terminal(['enroll'], [['issue_create', 'issue_note'], true]);
+    expect(result.code, result.text).toBe(0);
+    expect(await fs.readFile(advisorEnvFile())).toEqual(before);
+    expect(result.text).toContain('no se reemplaza; para usar el token del proyecto: ai-hub advisor enroll --use-project-token');
+    expect((await grant()).credential).toBe('own');
+    expect(result.text).not.toContain(ADVISOR_TOKEN);
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('2.1: sin terminal y sin banderas no se copia nada (solo la skill)', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin'], `${OTHER_TOKEN}\n`)).code).toBe(0);
+    const again = await advisor(['enroll']);
+    expect(again.code, again.text).toBe(0);
+    const env = await readAdvisorEnv(hermes.home, 'hermes-advisor');
+    expect(env[keys.token]).toBeUndefined();
+    expect(env[keys.url]).toBeUndefined();
+    expect(again.out.join('\n')).toContain('--use-project-token, --tracker-token-stdin, --capabilities, --accept-shared-user-risk');
+  });
+
+  it('2.1: una bandera de paso sin terminal copia el token del proyecto sin bandera de credencial y sin preguntas', async () => {
+    const result = await advisor(['enroll', '--discord-token-stdin', '--capabilities', 'issue_create'], `${OTHER_TOKEN}\n`);
+    expect(result.code, result.text).toBe(0);
+    expect((await readAdvisorEnv(hermes.home, 'hermes-advisor'))[keys.token] === TOKEN_SENTINEL).toBe(true);
+    expect((await loadManifestContext(h.root)).manifest.advisor?.capabilities).toEqual(['issue_create']);
+    expect((await grant()).credential).toBe('project');
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('2.1: sin token del proyecto en una terminal no pide token, salta nombrando el tracker y --tracker-token-stdin', async () => {
+    await dropProjectToken();
+    const result = await terminal(['enroll', '--discord-token-stdin'], [[], false], `${OTHER_TOKEN}\n`);
+    expect(result.code, result.text).toBe(0);
+    expect(result.asked.filter((item) => item.startsWith('password:'))).toEqual([]);
+    expect(result.text).toContain('el proyecto no tiene token del tracker (GITLAB_TOKEN en .ai-hub/.env)');
+    expect(result.text).toContain('--tracker-token-stdin');
+    expect((await readAdvisorEnv(hermes.home, 'hermes-advisor'))[keys.token]).toBeUndefined();
+    expect(result.text).toContain('advisor: inerte');
+  });
+
+  it('2.2: --use-project-token junto con --tracker-token-stdin sale 2 antes de escribir, nombrando las dos', async () => {
+    const before = await treeHash(hermes.home);
+    const result = await advisor(['enroll', '--discord-token-stdin', '--use-project-token', '--tracker-token-stdin'], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`);
+    expect(result.code).toBe(2);
+    expect(result.err.join('\n')).toContain('--use-project-token y --tracker-token-stdin');
+    expect(await treeHash(hermes.home)).toBe(before);
+    expect(result.text).not.toContain(ADVISOR_TOKEN);
+  });
+
+  it('2.2: --use-project-token sin token en el proyecto (sin la variable, o sin el archivo) sale 2 nombrando archivo y variable, sin escribir', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin'], `${OTHER_TOKEN}\n`)).code).toBe(0);
+    const before = await fs.readFile(advisorEnvFile());
+    await dropProjectToken();
+    const missingVar = await advisor(['enroll', '--use-project-token']);
+    expect(missingVar.code).toBe(2);
+    expect(missingVar.err.join('\n')).toContain('.ai-hub/.env no tiene GITLAB_TOKEN');
+    await fs.rm(harnessEnvFile());
+    const missingFile = await advisor(['enroll', '--use-project-token']);
+    expect(missingFile.code).toBe(2);
+    expect(missingFile.err.join('\n')).toContain('falta .ai-hub/.env o no se puede leer (se necesita GITLAB_TOKEN)');
+    expect(await fs.readFile(advisorEnvFile())).toEqual(before);
+  });
+
+  it('2.2: --use-project-token reemplaza una credencial propia por la copia; el origen pasa a project', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin', '--tracker-token-stdin', '--tracker-url', 'http://127.0.0.1:9'], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`)).code).toBe(0);
+    expect((await grant()).credential).toBe('own');
+    const result = await advisor(['enroll', '--use-project-token']);
+    expect(result.code, result.text).toBe(0);
+    expect((await readAdvisorEnv(hermes.home, 'hermes-advisor'))[keys.token] === TOKEN_SENTINEL).toBe(true);
+    expect((await grant()).credential).toBe('project');
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('2.3: token propio por stdin sin token en el proyecto: origen own y la línea activa sin la identidad del proyecto', async () => {
+    await dropProjectToken();
+    const result = await advisor([...ACCEPT, '--tracker-url', 'http://127.0.0.1:9'], `${OTHER_TOKEN}\n${ADVISOR_TOKEN}\n`);
+    expect(result.code, result.text).toBe(0);
+    expect(result.out).toContain(`advisor: ${ACTIVE_LABEL} (issue_create, issue_note)`);
+    expect(result.text).not.toContain('identidad del proyecto');
+    expect((await grant()).credential).toBe('own');
+    expect(result.text).not.toContain(ADVISOR_TOKEN);
+  });
+
+  it('2.4: el token compartido no habilita nada por sí solo; con las dos banderas solo issue_create e issue_note', async () => {
+    const bare = await advisor(['enroll', '--discord-token-stdin', '--use-project-token'], `${OTHER_TOKEN}\n`);
+    expect(bare.code, bare.text).toBe(0);
+    expect((await grant()).credential).toBe('project');
+    expect(bare.out.filter((line) => /^capacidad|: activa/.test(line))).toEqual([]);
+    expect(bare.text).toContain('advisor: inerte');
+    const check = await advisor(['enroll', '--check']);
+    for (const capability of ['repo_read', 'issue_create', 'issue_note', 'execution_request']) {
+      expect(check.out.find((line) => line.startsWith(`capacidad ${capability}: `))).toContain('desactivada');
+    }
+    const full = await advisor(['enroll', '--capabilities', 'issue_create,issue_note', '--accept-shared-user-risk']);
+    expect(full.code, full.text).toBe(0);
+    expect(full.out).toContain(`advisor: ${ACTIVE_LABEL} (issue_create, issue_note), con la identidad del proyecto en GitLab`);
+    const active = await advisor(['enroll', '--check']);
+    expect(active.out.find((line) => line.startsWith('capacidad repo_read: '))).toContain('desactivada');
+    expect(active.out.find((line) => line.startsWith('capacidad execution_request: '))).toContain('desactivada');
+    expect(active.out.find((line) => line.startsWith('capacidad issue_create: '))).toContain('activa (');
+    expect(active.out.join('\n')).toContain('con la identidad del proyecto en GitLab');
+    expect([bare.text, check.text, full.text, active.text].join('\n')).not.toContain(TOKEN_SENTINEL);
+  });
+
+  it('3.1: --check imprime el origen y avisa de la rotación sin valores ni cambiar el código; --use-project-token renueva', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin', '--use-project-token', '--capabilities', 'issue_create,issue_note', '--accept-shared-user-risk'], `${OTHER_TOKEN}\n`)).code).toBe(0);
+    const fresh = await advisor(['enroll', '--check']);
+    expect(fresh.out.join('\n')).toContain('origen: copia del token del proyecto');
+    expect(fresh.out.join('\n')).not.toContain('aviso: la copia');
+    const ROTATED = 'AIHUB_ROTATED_PROJECT_SENTINEL_31ab';
+    await fs.writeFile(harnessEnvFile(), (await fs.readFile(harnessEnvFile(), 'utf8')).replace(/GITLAB_TOKEN=.*\n/, `GITLAB_TOKEN=${ROTATED}\n`));
+    const rotated = await advisor(['enroll', '--check']);
+    expect(rotated.code).toBe(fresh.code);
+    expect(rotated.out.join('\n')).toContain('aviso: la copia del advisor (AI_HUB_TRACKER_TOKEN_DEMO) difiere del token del proyecto (GITLAB_TOKEN)');
+    expect(rotated.out.join('\n')).toContain('ai-hub advisor enroll --use-project-token');
+    expect(rotated.text).not.toContain(ROTATED);
+    expect(rotated.text).not.toContain(TOKEN_SENTINEL);
+    const otherKeys = (env: Record<string, string>) => Object.fromEntries(Object.entries(env).filter(([key]) => key !== keys.token));
+    const before = await readAdvisorEnv(hermes.home, 'hermes-advisor');
+    const renewed = await advisor(['enroll', '--use-project-token']);
+    expect(renewed.code, renewed.text).toBe(0);
+    const after = await readAdvisorEnv(hermes.home, 'hermes-advisor');
+    expect(after[keys.token] === ROTATED).toBe(true);
+    expect(otherKeys(after)).toEqual(otherKeys(before));
+    const again = await advisor(['enroll', '--check']);
+    expect(again.out.join('\n')).not.toContain('aviso: la copia');
+    expect(renewed.text).not.toContain(ROTATED);
+  });
+
+  it('3.1: --check --online con un tracker que responde 401 hace fallar credential_online, sin valores', async () => {
+    expect((await advisor(['enroll', '--discord-token-stdin', '--use-project-token'], `${OTHER_TOKEN}\n`)).code).toBe(0);
+    advisorDeps.trackerFetch = async () => ({ status: 401, json: async () => ({}) }) as never;
+    const result = await advisor(['enroll', '--check', '--online']);
+    expect(result.out.join('\n')).toContain('[FAIL] credential_online: el tracker respondió 401');
+    expect(result.text).not.toContain(TOKEN_SENTINEL);
   });
 });
 
@@ -1362,5 +1677,47 @@ describe('advisor-activation-and-threads: draft falla cerrado y --author auto (1
       expect(result.code, result.text).toBe(0);
       expect(tokenOf(result.out)).toMatch(/^[0-9A-Z]{10}$/);
     });
+  });
+});
+
+describe('advisor-shared-token 1.1: origen de la credencial en el registro local', () => {
+  const base = { v: 1, level: 'local', riskAccepted: true, host: 'h', hermesVersion: '0.23.0', verifiedAt: '2026-12-16T00:00:00.000Z' };
+  const allChecks = Object.fromEntries(['profile_separate', 'credential_present', 'credential_reuse', 'no_control_path', 'allowlist', 'skill_current', 'shell', 'tracker_supported', 'project_resolves'].map((id) => [id, true]));
+  const manifest = { advisor: { capabilities: ['issue_create', 'issue_note'] as Array<'issue_create' | 'issue_note'> }, tracker: { kind: 'gitlab' as const, urlEnv: 'U', tokenEnv: 'T' } };
+  let root: string;
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-grant-'));
+  });
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  async function write(record: Record<string, unknown>): Promise<string> {
+    const file = path.join(root, ...LOCAL_GRANT_FILE.split('/'));
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, `${JSON.stringify(record, null, 2)}\n`);
+    return file;
+  }
+
+  for (const [label, extra] of [['sin el campo', {}], ['con own', { credential: 'own' }], ['con un valor desconocido', { credential: 'otro' }]] as const) {
+    it(`un registro de 0.21.0 ${label} se lee como own, con las mismas capacidades, sin reescribir el archivo`, async () => {
+      const file = await write({ ...base, checks: allChecks, ...extra });
+      const bytes = await fs.readFile(file);
+      const { readLocalGrant } = await import('../src/advisor/capabilities.js');
+      const grant = await readLocalGrant(root);
+      expect(grant?.credential).toBe('own');
+      const report = evaluateCapabilities({ manifest, grant, isolation: null, current: { host: 'h', hermesVersion: '0.23.0' } });
+      expect(report.enabled).toEqual(['issue_create', 'issue_note']);
+      expect(report.source).toBe('own');
+      expect(await fs.readFile(file)).toEqual(bytes);
+    });
+  }
+
+  it('un registro con project se lee como project y el nivel activo nombra la identidad del proyecto', async () => {
+    await write({ ...base, checks: allChecks, credential: 'project' });
+    const { readLocalGrant, statusText } = await import('../src/advisor/capabilities.js');
+    const grant = await readLocalGrant(root);
+    expect(grant?.credential).toBe('project');
+    const report = evaluateCapabilities({ manifest, grant, isolation: null, current: { host: 'h', hermesVersion: '0.23.0' } });
+    expect(statusText(report)).toBe(`${ACTIVE_LABEL} (issue_create, issue_note), con la identidad del proyecto en GitLab`);
   });
 });

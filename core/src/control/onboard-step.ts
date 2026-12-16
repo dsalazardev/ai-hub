@@ -26,6 +26,7 @@ import type { ConnectOutcome } from './onboard.js';
 import { ADVISOR_ACTION, advisorPending, runAdvisorStep, writeManifestAdvisor, type AdvisorAnswers } from '../advisor/enroll.js';
 import { DECLARABLE_CAPABILITIES, levelLine, summaryText, type DeclarableCapability } from '../advisor/capabilities.js';
 import { advisorWriteAccess, RISK_QUESTION } from '../advisor/cli.js';
+import { readHarnessEnv } from '../env/dotenv.js';
 import { installationRoot } from './root.js';
 
 /** Resultado de un paso de control: su código (API del paso) y el informe de integración para `init`. */
@@ -282,16 +283,24 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
     advisorToken = reply;
     break;
   }
-  // a'') Acceso de escritura del advisor (control-onboarding › The advisor write access is offered after the advisor
-  // token): credencial propia, capacidades y riesgo, cada una saltable. No entra en el plan ni en el informe de control.
+  // a'') Acceso de escritura del advisor (control-onboarding › The advisor write access reuses the project tracker
+  // token): el paso del tracker ya guardó el token del proyecto en `.ai-hub/.env` (E5); se lee en memoria. Con token, el
+  // advisor recibe una copia sin pregunta de token ni sí/no, y solo se ofrecen capacidades y riesgo, cada una saltable;
+  // sin token, se salta todo el acceso y se nombra la acción. No entra en el plan ni en el informe de control.
   let advisorWrite: AdvisorWriteAnswers | null = null;
   if (advisorToken !== null) {
-    const access = await askAdvisorWrite(prompts, advisor, manifest?.project.id ?? null);
-    if (access === 'cancelled') {
-      ctx.io.out(CANCELLED);
-      return CANCELLED_RESULT;
+    const tracker = manifest?.tracker;
+    const projectToken = tracker ? (await readHarnessEnv(ctx.root).catch(() => null))?.[tracker.tokenEnv]?.trim() : undefined;
+    if (projectToken) {
+      const access = await askAdvisorWrite(prompts);
+      if (access === 'cancelled') {
+        ctx.io.out(CANCELLED);
+        return CANCELLED_RESULT;
+      }
+      advisorWrite = access;
+    } else {
+      advisorWrite = { projectToken: false, capabilities: null, risk: false };
     }
-    advisorWrite = access;
   }
   // b) Canal: id numérico o nombre; el bot tiene que verlo.
   let channelId = '';
@@ -390,28 +399,19 @@ export async function runControlStep(prompts: AssistantPrompts, ctx: CliContext,
 
 /** Respuestas del acceso de escritura del advisor recogidas en `init` (vacías = el advisor queda inerte). */
 export interface AdvisorWriteAnswers {
-  trackerToken: string | null;
+  /** `.ai-hub/.env` tenía el token del tracker del proyecto: el advisor recibe su copia (D1). */
+  projectToken: boolean;
   capabilities: DeclarableCapability[] | null;
   risk: boolean;
 }
 
-/** Las tres preguntas opcionales; vacío en la credencial salta las otras dos. */
-async function askAdvisorWrite(prompts: AssistantPrompts, advisor: string, projectId: string | null): Promise<AdvisorWriteAnswers | 'cancelled'> {
-  const skipped: AdvisorWriteAnswers = { trackerToken: null, capabilities: null, risk: false };
-  if (!prompts.password) {
-    return skipped;
-  }
-  const token = await prompts.password(
-    `Token del tracker para el advisor ${advisor}${projectId ? ` en ${projectId}` : ''}: propio, distinto del token del proyecto; permite crear issues y notas tras confirmación (vacío = saltar; el advisor queda inerte; no se mostrará)`,
-  );
-  if (token === null) {
-    return 'cancelled';
-  }
-  if (token.trim() === '') {
-    return skipped;
-  }
+/** Acción cuando el proyecto no tiene token del tracker: nunca solo `--use-project-token`, que fallaría sin token. */
+const NO_PROJECT_TOKEN_ACTION = 'configura el tracker y después ai-hub advisor enroll --use-project-token, o un token propio con ai-hub advisor enroll --tracker-token-stdin';
+
+/** Capacidades y riesgo, cada una saltable; sin pregunta de token ni de reutilización (D6). */
+async function askAdvisorWrite(prompts: AssistantPrompts): Promise<AdvisorWriteAnswers | 'cancelled'> {
   const chosen = await prompts.multiselect(
-    'Capacidades del advisor (vacío = ninguna)',
+    'Capacidades del advisor, con la copia del token del tracker del proyecto (vacío = ninguna; el advisor queda inerte)',
     DECLARABLE_CAPABILITIES.map((value) => ({ value, label: value === 'issue_create' ? 'issue_create: crear issues con ai::todo tras confirmación' : 'issue_note: añadir notas tras confirmación' })),
     [...DECLARABLE_CAPABILITIES],
   );
@@ -423,7 +423,9 @@ async function askAdvisorWrite(prompts: AssistantPrompts, advisor: string, proje
   if (risk === null) {
     return 'cancelled';
   }
-  return { trackerToken: token.trim(), capabilities, risk };
+  // Ninguna capacidad = saltar: no se declara nada ni se registra el nivel local (queda «inerte hasta verificar»); la
+  // copia del token se escribe igual (control-onboarding › The person skips the write access).
+  return { projectToken: true, capabilities: capabilities.length > 0 ? capabilities : null, risk };
 }
 
 /** Pregunta del token del advisor: enmascarada; vacío lo deja pendiente. */
@@ -505,15 +507,23 @@ async function advisorLevelAfterInit(
       cli,
       host: options.host,
       prompts: undefined,
-      trackerToken: write?.trackerToken ?? null,
-      capabilities: write?.capabilities ?? null,
-      riskFlag: write?.risk === true,
+      trackerToken: null,
+      useProjectToken: false,
+      writeRequested: write?.projectToken === true,
+      capabilities: write?.projectToken === true ? write.capabilities : null,
+      riskFlag: write?.projectToken === true && write.risk,
       url: null,
     });
     if (typeof outcome === 'number') {
       return `inerte: credential_missing · ${ADVISOR_ACTION}`;
     }
     ctx.io.out(levelLine(answers.profile, outcome.report));
+    if (write?.projectToken === false) {
+      ctx.io.out(`advisor: sin token del tracker del proyecto se salta el acceso de escritura · ${NO_PROJECT_TOKEN_ACTION}`);
+      if (outcome.report.inert?.code === 'local_missing' || outcome.report.inert?.code === 'credential_missing') {
+        return `inerte: credential_missing · ${NO_PROJECT_TOKEN_ACTION}`;
+      }
+    }
     return summaryText(outcome.report);
   } catch (error) {
     ctx.io.err(`advisor: el acceso de escritura no se configuró (${(error instanceof Error ? error.message : String(error)).split('\n')[0]}); queda inerte · ${ADVISOR_ACTION}`);

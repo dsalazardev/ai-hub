@@ -182,8 +182,12 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
     add(
       'targets:registry',
       TOOL_IDS.length >= 5,
-      `${TOOL_IDS.length} destinos disponibles (${TOOL_IDS.join(', ')})`,
+      `${TOOL_IDS.length} destinos por defecto (${TOOL_IDS.join(', ')}) + codex opt-in`,
     );
+    // advisor-shared-token-and-codex-init D7: con codex declarado, una fila informativa (nunca falla) con sus límites.
+    if (manifest.targets.includes('codex')) {
+      add('targets:codex', true, 'codex declarado (opt-in): sin hooks, sin Spec Kit (sus pasos van en otro cliente o por la CLI) y capacidades de agente no aplicadas; instrucciones en AGENTS.md');
+    }
     add('policy:trunk', true, manifest.policy.trunk);
     add('policy:guardMode', true, manifest.policy.guardMode);
     add(

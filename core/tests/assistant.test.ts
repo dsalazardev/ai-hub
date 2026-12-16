@@ -15,7 +15,7 @@ import {
   type AssistantPrompts,
   type AssistantAnswers,
 } from '../src/cli/assistant.js';
-import { TOOL_IDS } from '../src/sync/targets.js';
+import { SELECTABLE_TOOL_IDS, TOOL_IDS } from '../src/sync/targets.js';
 import { loadEngine } from '../src/engine/engine.js';
 import type { ProcessRunner } from '../src/speckit/runner.js';
 import { fakeRunner } from './speckit-fake.js';
@@ -74,6 +74,7 @@ interface PromptCall {
   message: string;
   initial?: unknown;
   options?: string[];
+  hints?: Array<string | undefined>;
 }
 
 function scriptedPrompts(
@@ -92,7 +93,7 @@ function scriptedPrompts(
       messages.push(message);
     },
     multiselect: async (message, options, initial) => {
-      calls.push({ kind: 'multiselect', message, initial, options: options.map((o) => o.value) });
+      calls.push({ kind: 'multiselect', message, initial, options: options.map((o) => o.value), hints: options.map((o) => o.hint) });
       const reply = next();
       return Array.isArray(reply) ? (reply as string[]) : null;
     },
@@ -270,8 +271,25 @@ describe('colector pasos 1-4 (D12)', () => {
     expect(answers?.targets).toEqual(['claude', 'opencode']);
     expect(answersToFlags(answers as AssistantAnswers).flags.targets).toBe('claude,opencode');
     const targetsCall = calls.find((call) => call.kind === 'multiselect');
-    expect(targetsCall?.options).toEqual([...TOOL_IDS]);
+    // advisor-shared-token-and-codex-init 6.1: seis opciones, con codex; los cinco por defecto no cambian.
+    expect(targetsCall?.options).toEqual([...TOOL_IDS, 'codex']);
+    expect(targetsCall?.options).toEqual([...SELECTABLE_TOOL_IDS]);
     expect(targetsCall?.initial).toEqual(['claude', 'opencode']);
+  });
+
+  it('advisor-shared-token 6.1: Codex detectado llega desmarcado y su hint nombra sus límites', async () => {
+    await seedConsumer();
+    const { prompts, calls } = scriptedPrompts([['claude'], 'full', ['py', 'sh', 'ps'], 'sh']);
+    const sink = capture();
+    const ctx = await createContext(root, sink.io, toolRunner(['claude', 'codex']));
+    const answers = await collectAnswers(prompts, ctx);
+    expect(answers?.targets).toEqual(['claude']);
+    const targetsCall = calls.find((call) => call.kind === 'multiselect');
+    expect(targetsCall?.initial).toEqual(['claude']);
+    expect(targetsCall?.initial).not.toContain('codex');
+    const hint = targetsCall?.hints?.[(targetsCall.options ?? []).indexOf('codex')] ?? '';
+    expect(hint).toContain('sin hooks ni Spec Kit');
+    expect(hint).toContain('AGENTS.md');
   });
 
   it('sin empate: preset detectado, sin flag --preset', async () => {

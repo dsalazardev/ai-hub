@@ -94,7 +94,7 @@ afterEach(async () => {
 
 const ACCEPT = ['s', '', '', BOT_TOKEN, '', CHANNEL, APPROVER, '', ''];
 
-async function step(replies: Array<string | boolean | null>, idea: string | null = null) {
+async function step(replies: Array<string | boolean | null | string[]>, idea: string | null = null) {
   const sink = { out: [] as string[], err: [] as string[] };
   const script = scripted(replies);
   const code = await offerControlStep(script.prompts, stepContext(h, sink, { controlHost: hermes.host, discordFetch: discord.fetch }), idea);
@@ -1210,7 +1210,7 @@ describe('named-hermes-profiles 8.2 — el advisor como integración propia', ()
   const BAD_TOKEN = 'AIHUB_ADVISOR_REJECTED_SENTINEL_9c1e';
   const advisorDir = (name: string) => path.join(hermes.home, 'profiles', name);
 
-  async function full(replies: Array<string | boolean | null>) {
+  async function full(replies: Array<string | boolean | null | string[]>) {
     const sink = { out: [] as string[], err: [] as string[] };
     const script = scripted(replies);
     const result = await runControlStep(script.prompts, stepContext(h, sink, { controlHost: hermes.host, discordFetch: discord.fetch }), null);
@@ -1219,7 +1219,7 @@ describe('named-hermes-profiles 8.2 — el advisor como integración propia', ()
 
   it('éxito conjunto: pepito con identidad, skill y .env propios; manifest.advisor.profile; gato sin nada del advisor', async () => {
     hermes.standaloneOwner = 'gato';
-    const result = await full(['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, '', CHANNEL, APPROVER, '', '']);
+    const result = await full(['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, [], CHANNEL, APPROVER, '', '']);
     expect(result.code, result.text).toBe(0);
     expect(result.report?.state).toBe('completada');
     expect(result.advisor).toEqual({ name: 'advisor', state: 'completada', stage: null, action: null });
@@ -1264,7 +1264,7 @@ describe('named-hermes-profiles 8.2 — el advisor como integración propia', ()
 
   it('un fallo al crear el perfil del advisor: control completada, advisor fallida, control intacto', async () => {
     hermes.failCreate.add('hermes-advisor');
-    const result = await assistantInit([''], ['s', '', '', BOT_TOKEN, OTHER_TOKEN, '', CHANNEL, APPROVER, '', '']);
+    const result = await assistantInit([''], ['s', '', '', BOT_TOKEN, OTHER_TOKEN, [], CHANNEL, APPROVER, '', '']);
     expect(result.code, result.text).toBe(0);
     expect(result.out).toContain('ai-hub-integration: name=control state=completada stage=- action=-');
     expect(result.out.at(-1)).toBe('ai-hub-integration: name=advisor state=fallida stage=advisor-profile action=ai-hub advisor enroll');
@@ -1342,7 +1342,7 @@ describe('named-hermes-profiles 6.3 — resumen e idempotencia', () => {
       expect(renamed).not.toBe(text);
       await fs.writeFile(file, renamed);
       hermes.standaloneOwner = 'gato';
-      const replies = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, '', CHANNEL, APPROVER, '', ''];
+      const replies = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, [], CHANNEL, APPROVER, '', ''];
       const run = async () => {
         const sink = { out: [] as string[], err: [] as string[] };
         const script = scripted(replies);
@@ -1379,7 +1379,7 @@ describe('named-hermes-profiles 6.3 — resumen e idempotencia', () => {
 describe('named-hermes-profiles 9.1 — extremo a extremo sobre un Hermes falso', () => {
   const CHANNEL_B = '111122223333444455';
   const APPROVER_B = '555566667777888899';
-  const NAMED = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, '', CHANNEL, APPROVER, '', ''];
+  const NAMED = ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, [], CHANNEL, APPROVER, '', ''];
 
   async function initIn(target: Harness, control: unknown[]) {
     const sink = { out: [] as string[], err: [] as string[] };
@@ -1435,7 +1435,7 @@ describe('named-hermes-profiles 9.1 — extremo a extremo sobre un Hermes falso'
       expect(renamed).not.toBe(text);
       await fs.writeFile(file, renamed);
       discord.channels[CHANNEL_B] = 'control-beta';
-      const initB = await initIn(b, ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, '', CHANNEL_B, APPROVER_B, '', '']);
+      const initB = await initIn(b, ['s', 'gato', 'pepito', BOT_TOKEN, OTHER_TOKEN, [], CHANNEL_B, APPROVER_B, '', '']);
       expect(initB.code, initB.text).toBe(0);
       const filesB = await hostFiles(b.root);
       expect(Object.values(filesB).every((value) => value !== null)).toBe(true);

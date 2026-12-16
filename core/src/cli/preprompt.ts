@@ -5,7 +5,8 @@
  */
 export const PRE_PROMPT = `# Pre-prompt: de la semilla al backlog priorizado
 
-> Instrucciones para el agente del cliente (Claude Code, OpenCode, Pi, Cursor o Copilot).
+> Instrucciones para el agente del cliente (Claude Code, OpenCode, Pi, Cursor, Copilot o Codex).
+> Agent instructions for the client (Claude Code, OpenCode, Pi, Cursor, Copilot or Codex).
 > El arnés no ejecuta este prompt ni llama a ningún modelo: lo ejecuta tu agente, con tu key.
 
 ## Español
@@ -33,6 +34,9 @@ respuesta y deja que la corrija; cierra cada bloque con un resumen de dos línea
 5. Arranca el carril de assessment con el primer /speckit-assess-intake
    (en OpenCode y Pi, /speckit.assess.intake) sobre el item priorizado.
 
+En Copilot y Codex no hay comandos de Spec Kit: los pasos 4 y 5 se ejecutan en otro cliente o
+por la CLI.
+
 ## English
 
 Turn the idea recorded in \`backlog/seed.md\` into a prioritized backlog.
@@ -57,6 +61,9 @@ answer and let them correct it; close each block with a two-line summary):
    /speckit-constitution; OpenCode and Pi, /speckit.constitution).
 5. Start the assessment lane with the first /speckit-assess-intake
    (OpenCode and Pi: /speckit.assess.intake) on the prioritized item.
+
+Copilot and Codex have no Spec Kit commands: run steps 4 and 5 in another client or through the
+CLI.
 `;
 
 /**
@@ -69,4 +76,6 @@ export const PRE_PROMPT_HISTORY: readonly string[] = [
   '43924063aceaf9eeab7bb4a07e8e43f20d9cc87ca4d532e5727588da3b72dd95',
   // 0.11.0–0.13.0 (commit e063383; capturado en core/tests/fixtures/idea-0.13.0/pre-prompt.sha256)
   '5c266356c52ff161a9431020ff87fdb7344cf52ab42caf9c2e08328fd3e784cb',
+  // advisor-shared-token-and-codex-init (6.4): Codex en la lista de clientes y la frase de Copilot y Codex.
+  'c20834a38c15babd7c3b03b061f4c4f2919e21e5047e0e76382dce02382f1a76',
 ];

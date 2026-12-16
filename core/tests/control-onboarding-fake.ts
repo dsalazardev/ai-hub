@@ -349,18 +349,27 @@ export interface Scripted {
   notes: string[];
 }
 
-/** Respuestas en orden; `null` = cancelación. `password` graba que se pidió enmascarado. */
-export function scripted(replies: Array<string | boolean | null>): Scripted {
+/**
+ * Respuestas en orden; `null` = cancelación. `password` graba que se pidió enmascarado. `multiselect` consume la
+ * siguiente respuesta solo si es una lista (y graba la pregunta); si no, devuelve `null` sin consumir, como antes.
+ */
+export function scripted(replies: Array<string | boolean | null | string[]>): Scripted {
   const asked: string[] = [];
   const notes: string[] = [];
   let index = 0;
-  const next = (): string | boolean | null => (index < replies.length ? replies[index++] : null);
+  const next = (): string | boolean | null | string[] => (index < replies.length ? replies[index++] : null);
   const prompts: AssistantPrompts = {
     intro: () => undefined,
     note: (message) => {
       notes.push(message);
     },
-    multiselect: async () => null,
+    multiselect: async (message) => {
+      if (!Array.isArray(replies[index])) {
+        return null;
+      }
+      asked.push(`multiselect:${message}`);
+      return next() as string[];
+    },
     select: async () => null,
     text: async (message) => {
       asked.push(`text:${message}`);

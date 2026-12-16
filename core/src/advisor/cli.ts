@@ -26,6 +26,7 @@ import {
   readLocalGrant,
   revokeLocalGrant,
   RISK_FLAG,
+  SHARED_IDENTITY,
   statusText,
   writeLocalGrant,
   type AdvisorCapabilityReport,
@@ -43,15 +44,17 @@ import { scriptState } from '../control/scripts.js';
 /**
  * `ai-hub advisor` (dev-cli › Advisor enrolment can be resumed alone; installation-context-and-advisor-write):
  * - `enroll` crea o completa el perfil del advisor sin tocar el de control. El token del bot se pide solo si el perfil
- *   aún no tiene bot (enmascarado o `--discord-token-stdin`). En cada corrida renderiza la skill de este proyecto y
- *   ofrece, de forma opcional, la credencial propia del tracker, las capacidades a declarar y la aceptación del riesgo
- *   de usuario compartido; después corre los checks locales y registra el nivel local de este host. `--check` solo
- *   lee, `--dry-run` no escribe y `--revoke` borra el registro del nivel local.
+ *   aún no tiene bot (enmascarado o `--discord-token-stdin`). En cada corrida renderiza la skill de este proyecto y,
+ *   si se pide el acceso de escritura (terminal o bandera de paso), copia sin preguntar el token del tracker del
+ *   proyecto cuando el advisor aún no tiene credencial (advisor-shared-token-and-codex-init D1/D6), y ofrece las
+ *   capacidades a declarar y la aceptación del riesgo de usuario compartido; después corre los checks locales y registra
+ *   el nivel local de este host. Un token propio entra solo con `--tracker-token-stdin`; `--use-project-token` reemplaza
+ *   o renueva la copia. `--check` solo lee, `--dry-run` no escribe y `--revoke` borra el registro del nivel local.
  * - `draft` y `confirm`: los ejecuta la skill del proyecto (ver `commands.ts`).
  */
 
 export const ADVISOR_USAGE = [
-  'uso: ai-hub advisor enroll [--check [--online] | --dry-run | --revoke] [--discord-token-stdin] [--tracker-token-stdin] [--tracker-url <url>] [--capabilities issue_create,issue_note] [--accept-shared-user-risk] [--hermes <ruta>]',
+  'uso: ai-hub advisor enroll [--check [--online] | --dry-run | --revoke] [--discord-token-stdin] [--use-project-token | --tracker-token-stdin] [--tracker-url <url>] [--capabilities issue_create,issue_note] [--accept-shared-user-risk] [--hermes <ruta>]',
   `     ${DRAFT_USAGE.replace(/^uso: /, '')}`,
   `     ${CONFIRM_USAGE.replace(/^uso: /, '')}`,
 ].join('\n');
@@ -59,11 +62,11 @@ export const ADVISOR_USAGE = [
 /** Claves del `.env` del advisor que se comprueban por presencia; los valores nunca se imprimen. */
 export const ADVISOR_KEYS = ['DISCORD_BOT_TOKEN', 'DISCORD_ALLOWED_USERS', 'DISCORD_ALLOWED_CHANNELS'] as const;
 
-/** Las tres banderas que aportan los pasos opcionales sin terminal. */
-export const STEP_FLAGS = ['--tracker-token-stdin', '--capabilities', RISK_FLAG] as const;
+/** Las banderas que piden los pasos de escritura sin terminal. */
+export const STEP_FLAGS = ['--use-project-token', '--tracker-token-stdin', '--capabilities', RISK_FLAG] as const;
 
 export const RISK_QUESTION =
-  'El advisor y el plano de control corren con el mismo usuario del sistema operativo: si Hermes le da una terminal, el agente del advisor podría leer otros archivos de ese usuario. El nivel local no es aislamiento; solo habilita issue_create e issue_note con la credencial propia del advisor. ¿Aceptas ese riesgo de usuario compartido?';
+  'El advisor y el plano de control corren con el mismo usuario del sistema operativo: si Hermes le da una terminal, el agente del advisor podría leer otros archivos de ese usuario. El nivel local no es aislamiento; solo habilita issue_create e issue_note con la credencial del tracker del advisor. ¿Aceptas ese riesgo de usuario compartido?';
 
 const exists = (file: string): Promise<boolean> => fs.access(file).then(() => true, () => false);
 
@@ -93,8 +96,20 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     ctx.io.err(`advisor: ${capabilitiesFlag}; no se escribió nada`);
     return 2;
   }
+  const useProjectToken = args.flags['use-project-token'] === true;
+  if (useProjectToken && args.flags['tracker-token-stdin'] === true) {
+    ctx.io.err('advisor: --use-project-token y --tracker-token-stdin no se combinan: elige la copia del token del proyecto o un token propio; no se escribió nada');
+    return 2;
+  }
   const manifest = (await loadManifestContext(ctx.root)).manifest;
   const profile = profiles(manifest).advisor;
+  if (useProjectToken && args.flags.check !== true && args.flags['dry-run'] !== true && args.flags.revoke !== true) {
+    const missing = await projectTokenProblem(ctx.root, manifest);
+    if (missing !== null) {
+      ctx.io.err(`advisor: --use-project-token: ${missing}; no se escribió nada`);
+      return 2;
+    }
+  }
   if (args.flags.revoke === true) {
     const removed = await revokeLocalGrant(ctx.root);
     ctx.io.out(removed ? 'advisor: grant del nivel local revocado; issue_create e issue_note quedan desactivadas' : 'advisor: no había grant del nivel local; nada que revocar');
@@ -219,6 +234,8 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     host,
     prompts,
     trackerToken,
+    useProjectToken,
+    writeRequested: prompts !== undefined || trackerToken !== null || useProjectToken || capabilitiesFlag !== null || args.flags['accept-shared-user-risk'] === true,
     capabilities: capabilitiesFlag,
     riskFlag: args.flags['accept-shared-user-risk'] === true,
     url: typeof args.flags['tracker-url'] === 'string' ? args.flags['tracker-url'] : null,
@@ -227,9 +244,7 @@ export async function cmdAdvisor(args: ParsedArgs, ctx: CliContext): Promise<num
     return outcome;
   }
   ctx.io.out(levelLine(profile, outcome.report));
-  if (outcome.report.inert !== null) {
-    ctx.io.out(`advisor: ${statusText(outcome.report)}`);
-  }
+  ctx.io.out(`advisor: ${statusText(outcome.report)}`);
   if (outcome.report.inert !== null && prompts === undefined && !outcome.flagged) {
     ctx.io.out(`advisor: sin terminal, los pasos opcionales solo entran con ${STEP_FLAGS.join(', ')}`);
   }
@@ -278,7 +293,12 @@ interface StepInput {
   host: ReturnType<typeof contextHost>;
   skillFile: string;
   prompts: CliContext['assistantPrompts'];
+  /** Token propio entrado por `--tracker-token-stdin`. */
   trackerToken: string | null;
+  /** `--use-project-token`: reemplaza o renueva la copia aunque ya exista una credencial. */
+  useProjectToken: boolean;
+  /** Se pidió el acceso de escritura (terminal, bandera de paso o el paso de control de `init`): habilita la copia automática. */
+  writeRequested: boolean;
   capabilities: DeclarableCapability[] | null;
   riskFlag: boolean;
   url: string | null;
@@ -315,14 +335,14 @@ async function optionalSteps(ctx: CliContext, input: StepInput): Promise<{ repor
   const keys = credentialKeys(projectId);
   const envFile = path.join(home, 'profiles', profile, '.env');
   const harnessEnv = await readHarnessEnv(ctx.root).catch(() => null);
-  // 1. Credencial propia del advisor para este proyecto.
-  let trackerToken = input.trackerToken;
+  // 1. Credencial del tracker del advisor para este proyecto (D1/D6): token propio por stdin, o copia automática del token
+  // del proyecto cuando se pide el acceso de escritura y el advisor aún no tiene credencial. Sin pregunta de token ni sí/no.
+  const trackerToken = input.trackerToken;
   const current = advisorCredential(await readAdvisorEnv(home, profile), projectId);
-  if (trackerToken === null && prompts?.password) {
-    trackerToken = ((await prompts.password(`Token del tracker para el advisor en ${projectId}: propio, distinto del token del proyecto (vacío = ${current ? 'conservar el actual' : 'saltar'}; no se mostrará)`)) ?? '').trim();
-  }
+  const tracker = input.manifest.tracker;
+  const projectToken = tracker ? harnessEnv?.[tracker.tokenEnv]?.trim() || null : null;
   if (trackerToken !== null && trackerToken !== '') {
-    let url = input.url ?? current?.url ?? (input.manifest.tracker ? harnessEnv?.[input.manifest.tracker.urlEnv]?.trim() : undefined) ?? null;
+    let url = input.url ?? current?.url ?? (tracker ? harnessEnv?.[tracker.urlEnv]?.trim() : undefined) ?? null;
     if (url === null && prompts) {
       url = ((await prompts.text('URL del tracker (por ejemplo https://gitlab.example.com)')) ?? '').trim() || null;
     }
@@ -332,13 +352,33 @@ async function optionalSteps(ctx: CliContext, input: StepInput): Promise<{ repor
     }
     await writeProfileEnv(envFile, { [keys.url]: url.replace(/\/+$/, ''), [keys.token]: trackerToken });
     ctx.io.out(`advisor: credencial del tracker guardada en el .env del advisor (${keys.url}, ${keys.token}); no se muestra`);
+  } else if (input.useProjectToken || (input.writeRequested && current === null)) {
+    if (projectToken === null || tracker === undefined) {
+      if (input.useProjectToken) {
+        ctx.io.err(`advisor: --use-project-token: ${(await projectTokenProblem(ctx.root, input.manifest)) ?? 'falta el token del tracker del proyecto'}; no se escribió la credencial`);
+        return 2;
+      }
+      ctx.io.out(
+        `advisor: el proyecto no tiene token del tracker${tracker ? ` (${tracker.tokenEnv} en .ai-hub/.env)` : ' (sin manifest.tracker)'}; se salta la credencial y el advisor queda inerte · configura el tracker y después ai-hub advisor enroll --use-project-token, o un token propio con ai-hub advisor enroll --tracker-token-stdin`,
+      );
+    } else {
+      const url = harnessEnv?.[tracker.urlEnv]?.trim() || input.url || current?.url || null;
+      if (url === null || !/^https?:\/\/\S+$/.test(url)) {
+        ctx.io.err(`advisor: falta una URL http(s) del tracker (${tracker.urlEnv} en .ai-hub/.env o --tracker-url <url>); no se guardó la credencial`);
+        return 2;
+      }
+      await writeProfileEnv(envFile, { [keys.url]: url.replace(/\/+$/, ''), [keys.token]: projectToken });
+      ctx.io.out(`advisor: credencial del tracker: copia del token del proyecto (${tracker.tokenEnv} → ${keys.token} en el .env del advisor); no se muestra`);
+    }
+  } else if (current !== null && input.writeRequested && projectToken !== null && current.token !== projectToken) {
+    ctx.io.out(`advisor: el advisor ya tiene una credencial para ${projectId} y no se reemplaza; para usar el token del proyecto: ai-hub advisor enroll --use-project-token`);
   }
   // 2. Capacidades a declarar.
   let capabilities = input.capabilities;
   if (capabilities === null && prompts) {
     const declared = input.manifest.advisor?.capabilities ?? [];
     const chosen = await prompts.multiselect(
-      'Capacidades del advisor (solo con la credencial propia y el nivel local; vacío = ninguna)',
+      'Capacidades del advisor (solo con la credencial del tracker y el nivel local; vacío = ninguna)',
       DECLARABLE_CAPABILITIES.map((value) => ({ value, label: value === 'issue_create' ? 'issue_create: crear issues con ai::todo tras confirmación' : 'issue_note: añadir notas tras confirmación' })),
       DECLARABLE_CAPABILITIES.filter((value) => declared.includes(value)),
     );
@@ -367,8 +407,8 @@ async function optionalSteps(ctx: CliContext, input: StepInput): Promise<{ repor
     harnessEnv,
     shellHost: input.host,
   });
-  const grant: LocalGrantRecord = { v: 1, level: 'local', checks: result.checks, riskAccepted: accepted, credential: 'own', host: here, hermesVersion: input.cli.version, verifiedAt: (advisorDeps.now?.() ?? new Date()).toISOString() };
-  const flagged = input.trackerToken !== null || input.capabilities !== null || input.riskFlag;
+  const grant: LocalGrantRecord = { v: 1, level: 'local', checks: result.checks, riskAccepted: accepted, credential: result.source, host: here, hermesVersion: input.cli.version, verifiedAt: (advisorDeps.now?.() ?? new Date()).toISOString() };
+  const flagged = input.trackerToken !== null || input.useProjectToken || input.capabilities !== null || input.riskFlag;
   // Sin terminal ni banderas, y sin registro previo, solo se renderiza la skill (dev-cli › No terminal and no flags).
   if (flagged || prompts !== undefined || existing !== null) {
     await writeLocalGrant(ctx.root, grant);
@@ -426,14 +466,32 @@ async function checkAdvisor(ctx: CliContext, input: CheckInput): Promise<number>
     ctx.io.out(`[${ok ? 'OK' : 'FAIL'}] ${line}`);
   }
   const keys = credentialKeys(manifest.project.id);
-  ctx.io.out(`credencial del tracker del advisor: ${advisorCredential(env, manifest.project.id) ? `${keys.url} y ${keys.token} presentes` : `falta (credential_missing) · ${ADVISOR_ACTION} --tracker-token-stdin`}`);
+  const credential = advisorCredential(env, manifest.project.id);
+  const grant = await readLocalGrant(ctx.root);
+  const source = grant?.credential ?? null;
+  ctx.io.out(
+    `credencial del tracker del advisor: ${
+      credential
+        ? `${keys.url} y ${keys.token} presentes · origen: ${source === 'project' ? 'copia del token del proyecto' : source === 'own' ? 'token propio' : 'sin registro local'}`
+        : `falta (credential_missing) · ${ADVISOR_ACTION} --use-project-token o --tracker-token-stdin`
+    }`,
+  );
+  // D4: con origen `project`, compara en memoria con `.ai-hub/.env`; avisa sin valores y sin cambiar el código de salida.
+  if (credential !== null && source === 'project' && manifest.tracker) {
+    const projectToken = (await readHarnessEnv(ctx.root).catch(() => null))?.[manifest.tracker.tokenEnv]?.trim();
+    if (projectToken && projectToken !== credential.token) {
+      ctx.io.out(`aviso: la copia del advisor (${keys.token}) difiere del token del proyecto (${manifest.tracker.tokenEnv}); el token del proyecto rotó · ai-hub advisor enroll --use-project-token`);
+    } else if (!projectToken) {
+      ctx.io.out(`aviso: no se pudo comparar la copia con ${manifest.tracker.tokenEnv} de .ai-hub/.env (falta o no se puede leer)`);
+    }
+  }
   if (input.online) {
     const online = await credentialOnline(manifest, env, advisorDeps.trackerFetch ?? defaultTrackerFetch);
     ctx.io.out(`[${online.ok ? 'OK' : 'FAIL'}] ${online.detail}`);
   }
   const here = hostname(input.host);
-  const report = evaluateCapabilities({ manifest, grant: await readLocalGrant(ctx.root), isolation: await readIsolation(ctx.root), current: { host: here, hermesVersion: input.cli.version } });
-  ctx.io.out(`nivel: ${report.inert === null ? `${ACTIVE_LABEL} (${here}, Hermes ${input.cli.version})` : statusText(report)}`);
+  const report = evaluateCapabilities({ manifest, grant, isolation: await readIsolation(ctx.root), current: { host: here, hermesVersion: input.cli.version } });
+  ctx.io.out(`nivel: ${report.inert === null ? `${ACTIVE_LABEL} (${here}, Hermes ${input.cli.version})${source === 'project' ? `, ${SHARED_IDENTITY}` : ''}` : statusText(report)}`);
   for (const line of report.lines) {
     ctx.io.out(`capacidad ${line}`);
   }
@@ -441,4 +499,19 @@ async function checkAdvisor(ctx: CliContext, input: CheckInput): Promise<number>
     ctx.io.out('capacidades: repo_read, issue_create, issue_note y execution_request apagadas hasta verificar el aislamiento o registrar el nivel local (ai-hub advisor enroll)');
   }
   return rows.every(([ok]) => ok) ? 0 : 1;
+}
+
+/**
+ * `--use-project-token` necesita el token del tracker del proyecto: devuelve el problema (archivo y variable) o `null`.
+ * Lee `.ai-hub/.env` en memoria y nunca imprime el valor.
+ */
+async function projectTokenProblem(root: string, manifest: ProjectManifest): Promise<string | null> {
+  if (manifest.tracker === undefined) {
+    return 'falta manifest.tracker (ai-hub init configura el tracker)';
+  }
+  const env = await readHarnessEnv(root).catch(() => null);
+  if (env === null) {
+    return `falta .ai-hub/.env o no se puede leer (se necesita ${manifest.tracker.tokenEnv})`;
+  }
+  return env[manifest.tracker.tokenEnv]?.trim() ? null : `.ai-hub/.env no tiene ${manifest.tracker.tokenEnv}`;
 }

@@ -337,7 +337,8 @@ targets:
   - pi
   - cursor
   - copilot
-  # Opt-in (R-089): se declara en manifest.targets; init no lo elige por defecto.
+  # Opt-in (R-089): se declara en manifest.targets; init no lo elige por defecto. El menú de init lo ofrece desmarcado,
+  # con sus límites (sin hooks ni Spec Kit; instrucciones en AGENTS.md).
   - codex
 
 # Spec Kit: dependencia de runtime declarada por el paquete. Un proyecto solo puede

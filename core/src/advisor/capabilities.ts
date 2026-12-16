@@ -54,13 +54,17 @@ export const LOCAL_CHECK_IDS = [
 ] as const;
 export type LocalCheckId = (typeof LOCAL_CHECK_IDS)[number];
 
+/** `project`: copia del token del tracker de `.ai-hub/.env`; `own`: cualquier otro token. */
+export type CredentialSource = 'own' | 'project';
+
 /** Registro del nivel local de este host: nunca guarda valores ni rutas. */
 export interface LocalGrantRecord {
   v: 1;
   level: 'local';
   checks: Record<LocalCheckId, boolean>;
   riskAccepted: boolean;
-  credential: 'own';
+  /** Origen de la credencial del tracker: token propio o copia del token del proyecto (advisor-shared-token D3). */
+  credential: CredentialSource;
   host: string;
   hermesVersion: string;
   verifiedAt: string;
@@ -90,6 +94,15 @@ export interface AdvisorCapabilityReport {
   lines: string[];
   /** `null` si al menos una capacidad está activa en el nivel local. */
   inert: InertReason | null;
+  /** Origen de la credencial según el registro local, o `null` sin registro. */
+  source: CredentialSource | null;
+}
+
+/** Sufijo del nivel activo cuando la credencial es la copia del token del proyecto (advisor-shared-token D5). */
+export const SHARED_IDENTITY = 'con la identidad del proyecto en GitLab';
+
+function sharedSuffix(report: AdvisorCapabilityReport): string {
+  return report.source === 'project' ? `, ${SHARED_IDENTITY}` : '';
 }
 
 async function readJson(file: string): Promise<unknown> {
@@ -120,7 +133,8 @@ export async function readLocalGrant(root: string): Promise<LocalGrantRecord | n
     level: 'local',
     checks: Object.fromEntries(LOCAL_CHECK_IDS.map((id) => [id, checks[id] === true])) as Record<LocalCheckId, boolean>,
     riskAccepted: record.riskAccepted === true,
-    credential: 'own',
+    // D3: `project` solo si el archivo lo dice; sin campo, `own` o un valor desconocido se leen como `own` (sin reescribir).
+    credential: record.credential === 'project' ? 'project' : 'own',
     host: record.host,
     hermesVersion: record.hermesVersion,
     verifiedAt: typeof record.verifiedAt === 'string' ? record.verifiedAt : '',
@@ -238,6 +252,7 @@ export function evaluateCapabilities(input: LevelInput): AdvisorCapabilityReport
     rows,
     lines: rows.map((row) => `${row.capability}: ${row.enabled ? `activa (${row.reason})` : `desactivada (${row.reason})`}`),
     inert: enabled.length > 0 ? null : (inert ?? { code: 'capabilities_missing', text: 'faltan las capacidades declaradas', action: `${ENROLL} --capabilities issue_create,issue_note` }),
+    source: input.grant?.credential ?? null,
   };
 }
 
@@ -253,7 +268,7 @@ export async function advisorCapabilities(
 /** Línea de estado: `activo, nivel local, … (issue_create, issue_note)` o `inerte (<condición> · <acción>)`. */
 export function statusText(report: AdvisorCapabilityReport): string {
   if (report.inert === null) {
-    return `${ACTIVE_LABEL} (${report.enabled.join(', ')})`;
+    return `${ACTIVE_LABEL} (${report.enabled.join(', ')})${sharedSuffix(report)}`;
   }
   return `inerte (${report.inert.text} · ${report.inert.action.startsWith(ENROLL) ? ENROLL : report.inert.action})`;
 }
@@ -267,7 +282,7 @@ export const UNVERIFIED_TEXT = 'inerte hasta verificar el aislamiento';
  */
 export function summaryText(report: AdvisorCapabilityReport): string {
   if (report.inert === null) {
-    return `${ACTIVE_LABEL}: ${report.enabled.join(', ')}`;
+    return `${ACTIVE_LABEL}: ${report.enabled.join(', ')}${sharedSuffix(report)}`;
   }
   if (report.inert.code === 'local_missing') {
     return UNVERIFIED_TEXT;

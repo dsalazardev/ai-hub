@@ -127,9 +127,17 @@ describe('installation-context-and-advisor-write (1.5, 2.5, 7.3)', () => {
     const readme = await read('core/README.md');
     const advisor = section(readme, '### Escritura del advisor (0.21.0)');
     for (const fact of [
-      '**Credencial propia**',
+      // advisor-shared-token-and-codex-init 5.1: «Credencial propia» pasa a «Credencial del tracker» (copia o propio).
+      '**Credencial del tracker**',
       '`AI_HUB_TRACKER_TOKEN_<ID>`',
       '`credential_reuse`',
+      '`--use-project-token`',
+      '`--tracker-token-stdin`',
+      'misma identidad',
+      'la revocación queda acoplada',
+      'no\nes aislamiento',
+      '`ai-hub advisor enroll --check`',
+      'limitación aceptada',
       '`manifest.advisor.capabilities`',
       '`--accept-shared-user-risk`',
       '**«activo, nivel local, riesgo de usuario compartido\naceptado»**',
@@ -143,6 +151,7 @@ describe('installation-context-and-advisor-write (1.5, 2.5, 7.3)', () => {
       expect(advisor, fact).toContain(fact);
     }
     expect(advisor).not.toMatch(/nivel local[^.]*\bes aislamiento/);
+    expect(advisor).not.toContain('compartirla no está soportado');
     const update = readme.slice(readme.indexOf('## Actualización'), readme.indexOf('\n## ', readme.indexOf('## Actualización') + 1));
     expect(update).toContain('**A 0.21.0:** la versión mínima compatible sube a 0.21.0.');
     expect(update).toMatch(/`ai-hub upgrade`[\s\S]*`ai-hub control enroll --yes`[\s\S]*`ai-hub advisor enroll` no vuelve a pedir el token/);

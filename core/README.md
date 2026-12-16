@@ -480,18 +480,33 @@ verifica sus propios checks.
 ### Escritura del advisor (0.21.0)
 
 El advisor puede crear issues (`issue_create`) y añadir notas (`issue_note`) en GitLab solo tras la confirmación del
-autor, con tres condiciones que da la persona en `ai-hub advisor enroll` (o en el paso de control de `init`, después
-del token del advisor), cada una saltable:
+autor, con tres condiciones que se dan en `ai-hub advisor enroll` (o en el paso de control de `init`, después del
+paso del tracker):
 
-1. **Credencial propia** del advisor para este proyecto, enmascarada o con `--tracker-token-stdin`: se guarda solo en
-   el `.env` del perfil del advisor como `AI_HUB_TRACKER_URL_<ID>` y `AI_HUB_TRACKER_TOKEN_<ID>`. Tiene que ser distinta
-   del token del proyecto (`.ai-hub/.env`) y de cualquier valor de otro perfil; compartirla no está soportado
-   (`credential_reuse`). Los comandos del advisor nunca cargan `.ai-hub/.env`.
-2. **Capacidades** declaradas en `manifest.advisor.capabilities` (`--capabilities issue_create,issue_note`).
+1. **Credencial del tracker** del advisor para este proyecto, en el `.env` del perfil del advisor como
+   `AI_HUB_TRACKER_URL_<ID>` y `AI_HUB_TRACKER_TOKEN_<ID>`. Si `.ai-hub/.env` tiene el token del tracker del proyecto y
+   el advisor aún no tiene credencial para el proyecto, AI-Hub **copia** ese token sin preguntar (en una terminal, con
+   alguna bandera de paso o en el paso de control de `init`). Un token propio entra solo con `--tracker-token-stdin`, y
+   `--use-project-token` reemplaza o renueva la copia. Sin terminal y sin banderas no se copia nada, y una credencial
+   que ya existe no se reemplaza sola. `credential_reuse` pasa si la credencial es el token del proyecto o la de otro
+   proyecto del mismo advisor, y falla si repite otra clave del `.env` del advisor (`DISCORD_BOT_TOKEN`) o cualquier
+   valor de otro perfil, incluido `default`. Los comandos `draft` y `confirm` nunca cargan `.ai-hub/.env`: usan la
+   copia.
+2. **Capacidades** declaradas en `manifest.advisor.capabilities` (`--capabilities issue_create,issue_note`), saltables.
    `repo_read` y `execution_request` no se pueden declarar.
-3. **Aceptación del riesgo de usuario compartido** (`--accept-shared-user-risk`): el advisor y el control corren con el
-   mismo usuario del sistema; si Hermes le da una terminal, el agente del advisor podría leer otros archivos de ese
-   usuario.
+3. **Aceptación del riesgo de usuario compartido** (`--accept-shared-user-risk`), saltable: el advisor y el control
+   corren con el mismo usuario del sistema; si Hermes le da una terminal, el agente del advisor podría leer otros
+   archivos de ese usuario.
+
+**Token compartido: misma identidad, no aislamiento.** Con la copia, el advisor actúa en GitLab con la misma identidad
+y el mismo alcance que el token del proyecto, y la salida del nivel activo lo dice («con la identidad del proyecto en
+GitLab»). Revocar el token del proyecto revoca también al advisor: la revocación queda acoplada. Compartir el token no
+es aislamiento ni añade ningún límite, y por sí solo no habilita ninguna capacidad: siguen haciendo falta las
+capacidades declaradas y la aceptación del riesgo. La copia no sigue sola al token del proyecto cuando este rota:
+`ai-hub advisor enroll --check` compara la copia en memoria y avisa sin mostrar valores, `ai-hub advisor enroll
+--use-project-token` la renueva y `--check --online` detecta una copia que el tracker ya no acepta. `ai-hub doctor`
+solo comprueba presencia y toma el origen (`own` o `project`) del registro local, sin leer `.ai-hub/.env`: es una
+limitación aceptada, porque no puede saber si la copia está desactualizada.
 
 Con las tres y los checks locales en verde (`profile_separate`, `credential_present`, `credential_reuse`,
 `no_control_path`, `allowlist`, `skill_current`, `shell`, `tracker_supported`, `project_resolves`; y
@@ -516,7 +531,7 @@ GitHub el advisor queda inerte (`tracker github sin cliente del advisor`).
 npx ai-hub advisor enroll --capabilities issue_create --accept-shared-user-risk
 ```
 
-(con `--tracker-token-stdin` si el advisor aún no tiene credencial propia para el proyecto). La skill pasa siempre
+(sin credencial del advisor, se copia el token del proyecto; con `--tracker-token-stdin` si prefieres un token propio). La skill pasa siempre
 `--author auto` y `--channel` con el canal fijo del proyecto: AI-Hub resuelve el autor del único id de
 `DISCORD_ALLOWED_USERS` del advisor, solo si no hay `DISCORD_ALLOWED_ROLES`; con varios usuarios, con roles o sin
 allowlist, sale 1 con `author_ambiguous` sin guardar ni enviar nada. Un hilo cuyo padre es el canal del proyecto cuenta
@@ -634,9 +649,21 @@ para sustituir otro bot del perfil, `--reconfigure-hermes`.
 
 ## Codex
 
-Cobertura parcial: con `agentsMd: true`, `sync` mantiene la región gestionada del `AGENTS.md`
-raíz, que Codex lee. Skills, agentes, hooks y comandos de Spec Kit no llegan a Codex; el destino
-completo está en el roadmap (P4).
+Codex es un destino **opt-in**. El menú de clientes de `init` lo ofrece junto a los cinco destinos por defecto,
+pero **siempre desmarcado**, aunque su binario esté instalado, y su descripción nombra los límites. `init --yes` sin
+`--targets` sigue eligiendo los cinco por defecto (`claude`, `opencode`, `pi`, `cursor`, `copilot`). Codex también
+se elige con `--targets` (junto a un destino con Spec Kit, o con `--no-speckit`) o desde `.ai-hubrc.json`.
+
+Lo que recibe: skills en `.agents/skills`, agentes en TOML en `.codex/agents` y las instrucciones en la región
+gestionada del `AGENTS.md` raíz, todo en `sync.lock.json`. Sus límites:
+
+- **sin hooks:** no hay un formato de hooks verificado para Codex, así que las guardias no corren ahí;
+- **sin Spec Kit:** los comandos `/speckit…` se ejecutan en otro cliente o por la CLI;
+- **capacidades de agente no aplicadas:** el TOML no restringe lo que un agente puede escribir.
+
+Con `codex` declarado, `ai-hub doctor` añade una fila informativa `targets:codex` que nombra esos límites y nunca
+falla. Elegir o no Codex no cambia ni un byte de lo que generan los otros cinco destinos. La paridad completa (hooks
+verificados por versión e integración de Spec Kit) queda para otro change, verificado contra Codex real.
 
 ## Verificación (taller)
 
@@ -647,6 +674,10 @@ completo está en el roadmap (P4).
   (ni con otra copia del gate): los tests que hacen `init` de un consumidor y un `doctor` completo compiten por
   disco y memoria y expiran.
 - `npm run test:fast` (`vitest run`, en paralelo) es solo para iterar en local; no sustituye al gate.
+- `tests/speckit-real.test.ts` usa uv y Spec Kit reales con una caché uv propia en `<tmpdir>/ai-hub-test-uv-cache`, que
+  persiste entre corridas. Antes de usarla, comprueba que las extensiones empaquetadas de `specify-cli` conservan sus
+  comandos; si alguna copia perdió archivos, avisa (`speckit-real: caché de uv dañada`) y la descarta para que uv la
+  reconstruya.
 - **Sondas de terminal real (Windows).** `tests/idea-input-pty.test.ts` (proyecto `integration`) usa `node-pty`,
   que **no se declara en `package.json`**: en `devDependencies` un fallo de node-gyp abortaría `npm install`, y
   en `optionalDependencies` viajaría al consumidor. Para habilitar la cobertura de ConPTY:

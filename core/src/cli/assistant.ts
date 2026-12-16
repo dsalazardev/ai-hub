@@ -8,7 +8,7 @@ import type { ParsedArgs } from './types.js';
 import type { CliContext } from './types.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { TARGETS, TOOL_HINTS, TOOL_IDS, isToolId, type ToolId } from '../sync/targets.js';
+import { CODEX_LIMITS, SELECTABLE_TOOL_IDS, TARGETS, TOOL_HINTS, isToolId, type ToolId } from '../sync/targets.js';
 import { detectPreset } from '../presets/detect.js';
 import { loadEngine, type SpeckitScript } from '../engine/engine.js';
 import { DEFAULT_SPECKIT_SCRIPTS, effectiveSpeckit } from '../speckit/settings.js';
@@ -165,7 +165,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
  */
 export async function detectTools(ctx: CliContext): Promise<string[]> {
   const found: string[] = [];
-  for (const tool of TOOL_IDS) {
+  for (const tool of SELECTABLE_TOOL_IDS) {
     const result = await ctx.exec(TOOL_HINTS[tool].probeCommand, ['--version'], {
       cwd: ctx.root,
       timeoutMs: 10_000,
@@ -210,17 +210,18 @@ export async function collectAnswers(
   ctx: CliContext,
   installed?: string[],
 ): Promise<AssistantAnswers | null> {
-  // Paso 1: targets multi-select con preselección por detección (D7).
+  // Paso 1: targets multi-select con preselección por detección (D7). Codex se ofrece (vía a) pero nunca viene
+  // marcado, aunque se detecte: es opt-in y su hint nombra sus límites.
   const detected = installed ?? (await detectTools(ctx));
-  const targetOptions: PromptOption[] = TOOL_IDS.map((tool) => ({
+  const targetOptions: PromptOption[] = SELECTABLE_TOOL_IDS.map((tool) => ({
     value: tool,
     label: TOOL_LABELS[tool],
-    hint: TARGETS[tool].skills,
+    hint: tool === 'codex' ? `${TARGETS[tool].skills} · opt-in: ${CODEX_LIMITS}` : TARGETS[tool].skills,
   }));
   const chosenTargets = await prompts.multiselect(
     '¿En qué clientes instalas el arnés?',
     targetOptions,
-    detected,
+    detected.filter((tool) => tool !== 'codex'),
   );
   if (chosenTargets === null) {
     return null;
