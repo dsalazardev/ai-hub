@@ -25,6 +25,33 @@ export const MANIFEST_FILE = 'manifest.yaml';
 export const INVENTORY_RELATIVE = 'core/manifest.json';
 export { ENGINE_COUNTS };
 
+/**
+ * Despacho desde issues (issue-driven-orchestration D1): opt-in por proyecto. `since` (ISO 8601) separa las issues
+ * que se despachan solas de las que necesitan `--adopt`; `everyMinutes` es la cadencia del job (por defecto la del
+ * poll) y `maxRounds` el tope de rondas de aclaración (por defecto el del motor, que nunca se supera).
+ */
+/** Proveedor de aislamiento de las ejecuciones despachadas (issue-driven-orchestration D18). */
+export interface IsolationProviderConfig {
+  provider: 'docker';
+  image: string;
+  /** Modo de red; 'host' se rechaza al verificar. Por defecto, 'bridge'. */
+  network?: string;
+  egress?: string[];
+  /** Nombres (nunca valores) de las variables que entran: la credencial del modelo. */
+  env?: string[];
+  /** Montajes de solo lectura del runtime; el espacio de trabajo lo monta el adaptador. */
+  mounts?: Array<{ source: string; target: string; mode?: 'ro' | 'rw' }>;
+  profile?: string;
+}
+
+export interface DispatchConfig {
+  enabled: boolean;
+  since?: string;
+  everyMinutes?: number;
+  maxRounds?: number;
+  isolation?: IsolationProviderConfig;
+}
+
 export interface ProjectManifest {
   version: 2;
   project: { id: string; name: string };
@@ -62,7 +89,7 @@ export interface ProjectManifest {
   /** Plano de control (hermes-control): aprobadores de Discord, TTL y política de expiración. */
   /** Entrega (R-068, R-069): opt-in; sin el bloque, `apply` no crea ramas ni worktrees. */
   delivery?: { branchPrefix?: string; base?: string };
-  control?: { profile?: string; approvers?: string[]; channelId?: string; ttlHours?: number; expire?: 'block' | 'notify'; pollMinutes?: number; pollJob?: string; labels?: { mode?: 'withhold' | 'unprotected' } };
+  control?: { profile?: string; approvers?: string[]; channelId?: string; ttlHours?: number; expire?: 'block' | 'notify'; pollMinutes?: number; pollJob?: string; labels?: { mode?: 'withhold' | 'unprotected' }; dispatch?: DispatchConfig };
   /**
    * Advisor (named-hermes-profiles): nombre del perfil, canal y capacidades declaradas (installation-context-and-advisor-write
    * D7: solo `issue_create` e `issue_note`); los usuarios permitidos viven en el `.env` del perfil.
@@ -297,6 +324,19 @@ export async function validateManifestData(
         errors.push(`${field}: ${problem}`);
       }
     }
+  }
+  // issue-driven-orchestration D1: lo que el schema no expresa del bloque de despacho.
+  const dispatch = manifest.control?.dispatch;
+  if (dispatch?.since !== undefined && Number.isNaN(Date.parse(dispatch.since))) {
+    errors.push(`control.dispatch.since "${dispatch.since}" no es una fecha válida (ISO 8601 en UTC)`);
+  }
+  if (dispatch?.maxRounds !== undefined && dispatch.maxRounds > engine.loop.converge.max_rounds) {
+    errors.push(
+      `control.dispatch.maxRounds ${dispatch.maxRounds} supera el límite del motor (loop.converge.max_rounds = ${engine.loop.converge.max_rounds}); el proyecto solo puede bajarlo`,
+    );
+  }
+  if (dispatch?.enabled === true && dispatch.since === undefined) {
+    errors.push('control.dispatch.since es obligatorio con enabled: true (ai-hub control dispatch --enable lo registra)');
   }
   const wip = manifest.policy.wip;
   if (wip !== undefined && wip > engine.policy_limits.wip) {

@@ -106,7 +106,10 @@ async function assertClean(root: string, field: string, value: string): Promise<
   if (/[\r\n]/.test(value)) {
     throw new RunValidationError(`"${field}" no admite saltos de línea (no se guarda contenido)`);
   }
-  if (SECRET_PATTERNS.some((pattern) => pattern.test(value))) {
+  // Un artefacto es una ruta: la entropía se mide por segmento, para que una ruta canónica larga
+  // (`.specify/bugs/<slug>/assessment.md`) no pase por secreto; los prefijos conocidos se buscan en todo el valor.
+  const pieces = field === 'artifact' ? value.split('/') : [value];
+  if (SECRET_PATTERNS[0].test(value) || pieces.some((piece) => SECRET_PATTERNS[1].test(piece))) {
     throw new RunValidationError(`"${field}" parece contener un secreto; no se registra`);
   }
   for (const secret of await secretValues(root)) {

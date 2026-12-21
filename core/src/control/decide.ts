@@ -12,7 +12,7 @@ import { barred, describeBarrier, ledgerBarrier, withLedgerLock,
   type EvidenceSource,
 } from './ledger.js';
 import { impactOf, type DecisionView, type EvidenceItem } from './render.js';
-import { boardIssues, runTick, sealFor, type TickIssue, type TickProposal } from './tick.js';
+import { boardIssues, boardRegistry, runTick, sealFor, type Board, type TickProposal } from './tick.js';
 import { trackerFromHarness, defaultTrackerFetch, type TrackerFetch } from './tracker.js';
 
 const SPEC_READY = 'ai::spec-ready';
@@ -30,7 +30,7 @@ export interface DecideOptions {
   /** Rama del espejo para el sello (D3). */
   ref?: string;
   /** Tablero ya leído (ingest). */
-  board?: { issues: TickIssue[]; unmapped: number[] };
+  board?: Board;
 }
 
 export interface DecideResult {
@@ -40,6 +40,8 @@ export interface DecideResult {
   barrier: string | null;
   /** Issues detenidas con `invalid_status` (R-109), nombrando la nota. */
   stopped: string[];
+  /** El registro de despacho no se pudo leer (`dispatch_registry`); sus issues no publican. */
+  registryProblem?: string;
 }
 
 export class ControlConfigError extends Error {
@@ -116,7 +118,7 @@ export async function runDecide(root: string, options: DecideOptions = {}): Prom
   const settings = await requireSettings(manifest);
   let board = options.board;
   if (!board && options.online && options.labelsFrom === undefined) {
-    board = await boardIssues(await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch));
+    board = await boardIssues(await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch), await boardRegistry(root));
   }
   const tick = await runTick(root, {
     ...(options.labelsFrom !== undefined ? { labelsFrom: options.labelsFrom } : {}),
@@ -137,7 +139,13 @@ export async function runDecide(root: string, options: DecideOptions = {}): Prom
       continue;
     }
     const issue = issues.get(proposal.feature);
-    const sealValue = await sealFor(root, proposal.feature, options.ref);
+    const dispatch = issue?.iid === proposal.iid ? issue.dispatch : undefined;
+    // D20: una issue del registro no publica nada con una petición abierta, un run activo o sin cierre aceptado de
+    // su ronda actual. Su sello sale de la rama de la asociación (D2b), nunca del checkout ni de `--ref`.
+    if (dispatch !== undefined && dispatch.hold !== null) {
+      continue;
+    }
+    const sealValue = dispatch !== undefined ? (dispatch.branch === null ? null : await sealFor(root, proposal.feature, dispatch.branch)) : await sealFor(root, proposal.feature, options.ref);
     const candidate = candidateFor(proposal, sealValue, issue?.approvedHash);
     if (candidate === null) {
       continue;
@@ -151,6 +159,7 @@ export async function runDecide(root: string, options: DecideOptions = {}): Prom
       state: proposal.latest,
       source,
       seal: sealValue,
+      ...(dispatch !== undefined ? { round: dispatch.round } : {}),
     };
     const id = decisionId(base);
     if (decisions.has(id)) {
@@ -183,6 +192,7 @@ export async function runDecide(root: string, options: DecideOptions = {}): Prom
       createdAt: decision.createdAt,
       expiresAt: decision.expiresAt,
       status: decision.status,
+      ...(decision.round !== undefined ? { round: decision.round } : {}),
     });
     decisions.set(id, decision);
     fresh.push({
@@ -196,6 +206,6 @@ export async function runDecide(root: string, options: DecideOptions = {}): Prom
   const stopped = (tick.invalidStatus ?? []).map(
     (item) => `#${item.iid}: invalid_status: la nota de estado más reciente (${item.ref}) no cumple el contrato; la issue se detiene hasta que se publique un cierre válido`,
   );
-  return { fresh, settings, barrier: describeBarrier(barrier), stopped };
+  return { fresh, settings, barrier: describeBarrier(barrier), stopped, ...(tick.registryProblem !== undefined ? { registryProblem: tick.registryProblem } : {}) };
   });
 }

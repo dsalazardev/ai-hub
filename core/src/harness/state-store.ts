@@ -7,7 +7,7 @@ import type { LockOptions } from './lock.js';
 
 /**
  * Estado duradero en su ubicación canónica (R-044, design › Ubicaciones canónicas):
- * - asociaciones, índice de ejecuciones y concesiones en `.ai-hub/runs/control/state/<tipo>.json`;
+ * - asociaciones, índice de ejecuciones, concesiones y registro de despacho en `.ai-hub/runs/control/state/<tipo>.json`;
  * - salud del poll en `.ai-hub/runs/health.json` (excepción por el texto de #10, C-09).
  * Ninguno lo toca la retención de `runs` (0.12.0–0.17.0 tampoco: solo listan directorios y excluyen
  * `control/`). Cada archivo tiene versión; uno de versión más nueva se conserva byte a byte y las
@@ -16,7 +16,7 @@ import type { LockOptions } from './lock.js';
 
 export const STATE_DIR = `${HARNESS_RUNS_DIR}/control/state`;
 export const HEALTH_FILE = `${HARNESS_RUNS_DIR}/health.json`;
-export const STATE_TYPES = ['associations', 'execution-index', 'grants'] as const;
+export const STATE_TYPES = ['associations', 'execution-index', 'grants', 'dispatch', 'isolation'] as const;
 export type StateType = (typeof STATE_TYPES)[number];
 export const STATE_VERSION = 1;
 
@@ -115,7 +115,9 @@ export interface ExecutionIndexEntry {
 export async function danglingIndexEntries(root: string): Promise<string[]> {
   const index = await readState<ExecutionIndexEntry>(root, 'execution-index');
   const runs = new Set(await listRuns(root));
+  // Un rechazo previo al arranque (`refusal-<concesión>`) no es un run: no tiene directorio que podar.
   return Object.values(index.records)
+    .filter((entry) => (entry as ExecutionIndexEntry & { state?: string }).state !== 'refused')
     .map((entry) => entry.run)
     .filter((run) => !runs.has(run))
     .sort();

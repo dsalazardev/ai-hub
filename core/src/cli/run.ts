@@ -12,6 +12,7 @@ import { cmdRuns } from '../harness/runs.js';
 import { cmdLocks } from './locks.js';
 import { cmdCaptures } from './captures.js';
 import { cmdOrchestrate } from './orchestrate.js';
+import { cmdDelivery } from '../delivery/cli.js';
 import { cmdControl } from '../control/cli.js';
 import { cmdAdvisor } from '../advisor/cli.js';
 import { cmdReview } from '../review/consolidate.js';
@@ -170,6 +171,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   runs: { summary: 'Telemetría de ejecuciones con esquema cerrado (start|event|note|end|list)', handler: cmdRuns },
   locks: { summary: 'Muestra o libera explícitamente un lock X1 (show|release --yes)', handler: cmdLocks },
   orchestrate: { summary: 'Runner de harnesses: discover informa el estado sin credenciales; run ejecuta una concesión aprobada', handler: cmdOrchestrate },
+  delivery: { summary: 'delivery open <iid>: único camino de push de la ejecución despachada (sin forzar) y draft', handler: cmdDelivery },
   captures: { summary: 'Lista o libera capturas de escrituras externas detectadas (list|release --yes)', handler: cmdCaptures },
   control: { summary: 'Plano de control: tick --dry-run propone; decide, ingest, apply, expire y enroll (hermes-control)', handler: cmdControl },
   advisor: { summary: 'advisor enroll: inscribe o completa el perfil del advisor (inerte); --check solo lee, --dry-run no escribe', handler: cmdAdvisor },

@@ -78,6 +78,19 @@ export interface TrackerIssue {
   title: string;
   labels: string[];
   description: string;
+  /**
+   * Fecha de creación ISO 8601 (issue-driven-orchestration D1); `null` si el tracker no la da o no es una fecha. Una
+   * issue sin fecha no se despacha sin `--adopt`.
+   */
+  createdAt?: string | null;
+}
+
+/** Fecha ISO válida o `null`: nunca se inventa ni se normaliza una fecha ilegible. */
+export function issueDate(value: unknown): string | null {
+  if (typeof value !== 'string' || value === '' || Number.isNaN(Date.parse(value))) {
+    return null;
+  }
+  return new Date(value).toISOString();
 }
 
 export interface TrackerNote {
@@ -116,6 +129,7 @@ function toIssue(raw: unknown): TrackerIssue {
     title: typeof data.title === 'string' ? data.title : '',
     labels: asList(data.labels).filter((label): label is string => typeof label === 'string'),
     description: typeof data.description === 'string' ? data.description : '',
+    createdAt: issueDate(data.created_at),
   };
 }
 
@@ -875,6 +889,7 @@ function githubIssue(raw: unknown): TrackerIssue {
       .map((label) => (typeof label === 'string' ? label : asRecord(label).name))
       .filter((label): label is string => typeof label === 'string'),
     description: typeof data.body === 'string' ? data.body : '',
+    createdAt: issueDate(data.created_at),
   };
 }
 

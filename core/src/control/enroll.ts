@@ -6,7 +6,9 @@ import { parseDotenv, readHarnessEnv } from '../env/dotenv.js';
 import { checkTrackerProject, defaultTrackerKeysPresent } from '../env/doctor.js';
 import { SET_PROJECT_ACTION } from './tracker.js';
 import { readTemplate } from '../harness/local.js';
-import { loadManifestContext } from '../manifest/manifest.js';
+import { loadManifestContext, type ProjectManifest } from '../manifest/manifest.js';
+import { dispatchConfig, dispatchJobName, dispatchScriptName } from './dispatch.js';
+import { labelPermit } from './label-policy.js';
 import { ControlConfigError, requireSettings } from './decide.js';
 import { HermesNotFoundError, HermesVersionError, hermesHome, resolveHermes, type HermesCli, type ResolverHost } from './hermes.js';
 import {
@@ -188,6 +190,40 @@ export function pollVars(profileDir: string, profile: string, job: string, scrip
 /** Variables de la skill de este proyecto: su nombre y el canal de control que atiende. */
 export function skillVars(names: ProjectHostNames, channelId: string | undefined, projectId: string): TemplateVars {
   return { skill: names.skill, channel: channelId ?? '(sin canal declarado en manifest.control.channelId)', project: projectId };
+}
+
+/** Script y job del despacho de un proyecto (issue-driven-orchestration D1): ninguno si el despacho no está activado. */
+async function dispatchSteps(
+  manifest: ProjectManifest,
+  profile: string,
+  profileDir: string,
+  scripts: string,
+  repo: string,
+  pollMinutes: number,
+  crons: { ok: boolean; stdout: string },
+  run: (args: string[]) => Promise<RunResult | void>,
+): Promise<Step[]> {
+  const dispatch = dispatchConfig(manifest);
+  if (dispatch === null) {
+    return [];
+  }
+  const job = dispatchJobName(profile, manifest.project.id);
+  const script = dispatchScriptName(manifest.project.id);
+  const minutes = dispatch.everyMinutes ?? pollMinutes;
+  return [
+    {
+      stage: 'scripts',
+      piece: 'scripts',
+      ...(await scriptStep(path.join(scripts, script), await render('hermes/control-dispatch.sh', repo, pollVars(profileDir, profile, job, script)), repo)),
+    },
+    {
+      stage: 'cron',
+      piece: 'cron',
+      label: `despacho: ${job} cada ${minutes} min → discord (sin agente, script ${script})`,
+      present: crons.ok && listed(crons.stdout, job),
+      create: () => run(['-p', profile, 'cron', 'create', `every ${minutes}m`, '--name', job, '--no-agent', '--script', script, '--deliver', 'discord']),
+    },
+  ];
 }
 
 /** Paso de un script gestionado: crea si falta, sustituye con copia si está desactualizado y respeta uno ajeno. */
@@ -476,6 +512,37 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
     const crons = profilePresent ? await profileCommand(cli, profile, ['cron', 'list']) : { ok: false, stdout: '' };
     const cronOk = crons.ok && listed(crons.stdout, settings.pollJob);
     add('cron', cronOk ? 'ok' : 'fail', cronOk ? `cron: ${settings.pollJob}` : `cron: ${settings.pollJob} no listado`, 'cron', ENROLL_ACTION);
+    // issue-driven-orchestration 9.2: el job y el script de despacho solo se exigen si el proyecto activó el despacho;
+    // apagado se informa explícitamente (nunca se oculta), y activado sin política de etiquetas falla con su acción.
+    const dispatchJob = dispatchJobName(profile, manifest.project.id);
+    if (dispatchConfig(manifest) === null) {
+      add('despacho', 'ok', `dispatch: disabled (${manifest.control?.dispatch === undefined ? 'control.dispatch ausente' : 'control.dispatch.enabled = false'}); el job ${dispatchJob} no se exige`, 'cron');
+    } else {
+      const dispatchOk = crons.ok && listed(crons.stdout, dispatchJob);
+      add('cron', dispatchOk ? 'ok' : 'fail', dispatchOk ? `despacho: ${dispatchJob}` : `despacho: ${dispatchJob} no listado`, 'cron', ENROLL_ACTION);
+      const dispatchScript = dispatchScriptName(manifest.project.id);
+      const { state: scriptNow } = await scriptState(
+        path.join(scriptsDir(profileDir), dispatchScript),
+        await render('hermes/control-dispatch.sh', repo, pollVars(profileDir, profile, dispatchJob, dispatchScript)),
+        repo,
+      );
+      add(
+        'scripts',
+        scriptNow === 'absent' || scriptNow === 'outdated' ? 'fail' : 'ok',
+        `script de despacho: ${dispatchScript}${scriptNow === 'current' ? '' : scriptNow === 'absent' ? ' falta' : scriptNow === 'outdated' ? ' desactualizado' : ' no gestionado (sin marca de AI-Hub; no se toca)'}`,
+        'scripts',
+        ENROLL_ACTION,
+      );
+      if (labelPermit(manifest).kind === 'withheld') {
+        add(
+          'despacho',
+          'fail',
+          'dispatch: label_update_unprotected — activado sin control.labels.mode: unprotected; no reclama, no pide ni lanza nada',
+          'cron',
+          'declara control.labels.mode: unprotected o ejecuta ai-hub control dispatch --disable',
+        );
+      }
+    }
 
     let modelState: CheckState = 'nv';
     let modelLine = 'modelo: config.yaml ausente, ilegible o model vacío';
@@ -632,6 +699,8 @@ export async function runEnroll(root: string, options: EnrollOptions): Promise<E
           '--name', settings.pollJob, '--no-agent', '--script', names.script, '--deliver', 'discord',
         ]),
     },
+    // issue-driven-orchestration 9.1: script y job de despacho, solo con control.dispatch.enabled.
+    ...(await dispatchSteps(manifest, profile, profileDir, scripts, repo, settings.pollMinutes, crons, run)),
   ];
   const ready: string[] = [];
   /** Fallo con su etapa, lo listo, lo que falta, la causa redactada y la acción (CO-M1, HC-03); nunca se lanza. */

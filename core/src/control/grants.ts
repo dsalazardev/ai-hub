@@ -90,7 +90,8 @@ export async function verifyGrantForRun(root: string, claim: RunClaim): Promise<
   if (Date.parse(grant.expiresAt) <= now.getTime()) {
     return refuse('grant_expired', `#${claim.iid}: la concesión caducó el ${grant.expiresAt}`);
   }
-  if (grant.seal !== null && grant.seal !== claim.seal) {
+  // Igualdad exacta en ambos sentidos: una concesión sin sello no vale para un run con sello, ni al revés.
+  if (grant.seal !== claim.seal) {
     return refuse('grant_seal', `#${claim.iid}: el sello actual no es el vinculado a la concesión`);
   }
   return { ok: true, grant };

@@ -35,3 +35,90 @@
 3. **Causa de 1 y 2:** el binario de Hermes sale 1 en un `HERMES_HOME` vacío (`no dependency environment is committed for this install; run hermes pm repair`), y `pm repair` no se ejecuta sin la persona.
 4. **`harden-deferred`:** 0/15.
 5. **Commit, push, CI, archivo de `pty-prompt-robustness` y publicación:** los hace la persona.
+
+## 2026-12-17 — `issue-driven-orchestration` (apply)
+
+- **1.2 medida** tras la autorización del propietario (detalle en `findings.md` › 2.6 bis): Claude Code 2.1.351 escribe dentro de Docker 29.10.2 con la credencial solo por entorno; lecturas negativas y push negativo con control positivo.
+- Grupos 2.2 a 10 implementados; 57/57 tareas con evidencia.
+- Suite completa (11 lotes, `--maxWorkers=1`) sobre el árbol previo a la última corrección: 106 archivos (103 aprobados, 2 fallidos, 1 omitido); 1831 pruebas: 1820 aprobadas, 2 fallidas, 9 omitidas. Los dos fallos eran inventarios medidos (`delivery` en `help`; paquete 2127 → 2153 con `dist` recompilado) y se corrigieron; `cli.test.ts` y `pack.test.ts` pasan solos.
+- La ejecución final tras recompilar `dist/` completó solo los lotes 1–2 (349 pruebas, 0 fallos): Claude Code la detuvo por memoria crítica del sistema. 10.4 quedó sin marcar hasta una ejecución completa.
+- typecheck 0; `openspec validate issue-driven-orchestration --strict` 0. Sin commit, push, tag, publish ni archive.
+
+### 10.4 cerrada (2026-12-17)
+
+- `dist/` recompilado desde cero (`npm run build` 0) tras el renombre `TODO_LABEL`; `npm run typecheck` 0.
+- Suite completa en primer plano, `vitest run --maxWorkers=1 --shard=i/22` (en segundo plano Claude Code la detenía por memoria). Lotes 1–21 con salida 0; el 22 no recibe archivos (vitest sale 1 con «No test files found»).
+- Cobertura: 106/106 archivos de `tests/*.test.ts`, sin duplicados.
+- Totales: 106 archivos (105 aprobados, 0 fallidos, 1 omitido: `codex-e2e`, opt-in con `AI_HUB_CODEX_E2E=1`); 1831 pruebas: 1822 aprobadas, 0 fallidas, 9 omitidas. Suma de duraciones: 2741,33 s.
+- Sin procesos terminados: los `node` vivos eran servidores MCP ajenos.
+
+## 2026-12-18 — `issue-driven-orchestration` (endurecimiento, grupo 11 / D22)
+
+- Change: 66/67 tareas. Abierta solo la 11.10: falta `--verify-isolation` real con Docker.
+- `npm run build` 0 y `npm run typecheck` 0, tras la última corrección.
+- **Suite completa** en 24 shards (`vitest run --maxWorkers=1 --shard=i/24`):
+  - Los shards 1–21 se ejecutaron en primer plano, salvo el 11 y el 12–24 en segundo plano. Claude Code detuvo el lote 12–24 por memoria del sistema antes de completar ninguno, y se relanzó en primer plano.
+  - Los shards 22–24 no reciben archivos.
+  - Cobertura comprobada con los JSON: 107/107 archivos de `tests/*.test.ts`, sin ausentes ni duplicados.
+  - Totales: 106 archivos aprobados, 1 omitido (`codex-e2e`, opt-in) y 0 fallidos. 1911 pruebas: 1902 aprobadas, 0 fallidas y 9 omitidas. Suma de duraciones: 4493,42 s.
+- **Fallos vistos y resueltos:**
+  1. **Ratchet de rechazos:** 5 mensajes nuevos e intencionados (`label_update_unprotected` en `--enable`, `dispatch_registry` en tick y decide, nonce de task file, fallo de sonda). Se aceptaron con `npm run ratchet:update -- --accept`: 327 → 331 rechazos; código muerto sin cambio, 23.
+  2. **`runner.test.ts` (R-103):** `prepareWorkspace` borraba con `fs.rm` dentro de `src/runner`. El borrado pasa al llamador (`discard` en `cli/orchestrate.ts`); la prueba 8.12 afirma además la ruta borrada. Shard 13 repetido en verde.
+  3. **Timeouts intermitentes bajo presión de memoria:**
+     - `label-policy` (2), en el shard 4;
+     - `dispatch-host` (3) y `runner-integration` (1), al repetir los archivos de la ruta de orchestrate.
+     Pasan aislados y al repetir (shard 4 99/99, más 34/34). No se subió ningún timeout.
+- Archivos de la ruta de orchestrate repetidos tras el cambio de `prepareWorkspace`: `dispatch-e2e`, `dispatch-host`, `dispatch-scenarios`, `dispatch-task`, `runner-integration` y `runner-dispatch-context`, en verde.
+- `openspec validate issue-driven-orchestration --strict`: 0.
+- **Tarball en un proyecto temporal** (scratchpad, borrado al terminar):
+  - `npm pack` dio 4.957.227 bytes; el tarball se instaló.
+  - `init --yes` 0 (Spec Kit 1.2.6); `doctor` «sano»; `drift` 0; `sync --check-lock` 0.
+  - Con `control` sin `labels`: `--enable` sale 2 (`label_update_unprotected`) con el manifiesto idéntico, y doctor dice `dispatch: disabled (control.dispatch ausente)`.
+  - Con `unprotected`: enable → enable → disable → enable, con `sync --check-lock` 0 tras cada paso y `since` igual en todos (`2026-12-18T16:25:41.402Z`). Con el despacho apagado, doctor dice `dispatch: disabled (enabled = false)`; `drift` final 0.
+  - Con el despacho activado, doctor falla en `control:dispatch` por `no eligible writing harness`: Claude 2.1.352 del host está fuera del rango medido 2.1.351. Es el fail-closed esperado.
+- **Docker:** el CLI existe, pero el daemon no corre (`dockerDesktopLinuxEngine` ausente). No se arrancó Docker Desktop y no se ejecutó `--verify-isolation` real.
+- **Limpieza:** sin procesos vitest, sin contenedores, un solo worktree (el checkout); proyecto temporal borrado. Se borró el `ai-hub-probe-*` vacío de hoy. Los 13 anteriores (24-11 a 17-12) no se tocaron: los crea `emptyDir` de `runner/host.ts`, que nunca los borra (deuda previa).
+- Sin commit, push, tag, publish ni archive. `core/package.json` sigue en 0.21.0.
+
+## 2026-12-18 — `issue-driven-orchestration` (segunda ronda, grupo 12 / D23)
+
+- **Estado:** 78/79. Solo queda 11.10, que necesita Docker. HEAD `c037202`, sin commit ni push; versión 0.21.0 intacta.
+- **Bloqueo:** sin daemon de Docker: `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; ... open //./pipe/dockerDesktopLinuxEngine: El sistema no puede encontrar el archivo especificado.` No se arrancó Docker Desktop.
+- **Regresión:** `tests/dispatch-regression.test.ts` tiene 49 pruebas. Antes del arreglo: 41 fallidas y 8 aprobadas, que son guardas de regresión. Después: 49/49.
+  - La caducidad (`control-apply.test.ts` › 12.12, 3 pruebas) se probó contra el `expireDecisions` de HEAD: 2 fallidas y 1 guarda aprobada.
+  - `isolation.test.ts` › 12.2/12.12: 6 fallidas antes; 70/70 después.
+- **Build y typecheck:** salen 0.
+- **Ratchet:** `npm run ratchet:update -- --accept`, de 331 a 340 rechazos. Son los 9 nuevos y todos intencionados.
+- **openspec:** `validate --strict` sale 0.
+- **Suite completa, dos veces, 16 lotes en primer plano.** En ambas, los 108 archivos aparecen exactamente una vez.
+  - Primera: 1966 pruebas, 1957 aprobadas, 0 fallidas, 9 omitidas.
+  - Segunda, tras el arreglo de la caducidad y la limpieza de fixtures: 1969 pruebas, 1960 aprobadas, 0 fallidas, 9 omitidas.
+- **Incidente ambiental:** una tanda en segundo plano (registry, task e isolation) quedó colgada unas 2 h.
+  - Causa probable: una suspensión del host. Una prueba midió 6852 s y dos más agotaron sus 10 s.
+  - `timeout` de Git Bash no mató al hijo de npx en Windows, así que detuve sus PID.
+  - Repetidas en primer plano: 48/48 y 87/87.
+- **Paquete en un proyecto temporal:** init, doctor, drift y `sync --check-lock` en verde.
+  - `--enable` con la política por defecto sale 2 sin tocar el manifiesto.
+  - Con `unprotected`: enable, enable, disable y enable conservan `since` y el lock.
+  - El proyecto temporal se borró.
+- **Restos:**
+  - Borrados: 179 `ai-hub-task-*` de hoy, todos fixtures de mis pruebas, y 2 `ai-hub-ws-*` míos.
+  - Quedan 119 `ai-hub-task-*` del 2026-12-17, anteriores a esta ronda; no se tocaron.
+  - Quedan 14 `ai-hub-probe-*` (12 del 2026-11-24, 1 del 2026-12-17 y 1 del 2026-12-18); solo se informan.
+
+## 2026-12-21 — Intento de cierre de 11.10 (verify-isolation real): PARTIAL, harness_unmeasured
+
+- Precondición 1, Docker: `docker version --format '{{.Server.Version}}'` → `29.10.2` (exit 0); `docker info` exit 0, contexto `desktop-linux`. El daemon ya estaba en marcha; no se arrancó nada.
+- Precondición 2, harness de escritura: `claude --version` → `2.1.353 (Claude Code)`; única instalación en PATH `C:\Users\USUARIO\.local\bin\claude.exe`. `core/src/runner/discovery.ts:114` declara la escritura de claude solo en `range: { min: '2.1.351', max: '2.1.351' }`; codex y opencode no declaran escritura. Sin harness de escritura elegible, `--verify-isolation` falla con `isolation_unverified` antes de las sondas. Por regla no se cambió el rango, no se usó shim ni discovery doble: se detuvo aquí.
+- Informativo (solo lectura): `docker image inspect ai-hub-probe:measure --format '{{.Id}}'` → `sha256:07bfc61f74d0939020ffc9b45680f8245faca31cebba4ef9dd89c7a254007b78`. No se ejecutó el contenedor (precondición 3 no alcanzada).
+- No se ejecutó: npm pack, proyecto temporal, init, verify-isolation. Sin cambios de código ni pruebas: la evidencia vigente de la suite sigue siendo la segunda ejecución (1969/1960/0/9, 108 archivos una vez).
+- `docker ps -a`: ningún contenedor de ai-hub. Sin restos nuevos.
+- Falta para cerrar 11.10: un Claude Code real 2.1.351 en el host, o una nueva medición 2.6 bis de 2.1.353 hecha por el propietario que actualice el rango; después repetir esta tarea.
+
+## 2026-12-21 (2) — Medición de Claude Code 2.1.353 para desbloquear 11.10: PARTIAL, harness_measurement_failed
+
+- Bloque A ejecutado (detalle en `.planning/findings.md` › 2.6 ter). `claude --version` 2.1.353; `claude auth status` exit 0, `loggedIn: true`.
+- Tarea 1 (escribir `hello.txt`): OK, 0 denegaciones. Tarea 2 (`git add`/`git commit`): **denegada**; 2.1.353 usó la herramienta PowerShell, que la allowlist `Bash(...)` no cubre; repetida sin las variables `CLAUDE_CODE_*` heredadas, mismo resultado, sin commit. Tarea 3 (push): denegado, el remoto bare queda sin refs. Spec Kit: no ejecutado.
+- Por regla, la medición no confirma el comportamiento esperado: **no** se tocó `core/src/runner/discovery.ts` (rango sigue 2.1.351–2.1.351), ni pruebas; bloques B, C y D no ejecutados. Sin npm pack, sin proyecto temporal, sin verify-isolation. La evidencia de la suite sigue siendo la segunda ejecución (1969/1960/0/9).
+- Limpieza: borrado el desechable `%TEMP%/ai-hub-measure-353-V4PCMT` (mío). Sin contenedores ni procesos.
+- 11.10 sigue abierta. Falta decisión del propietario: ampliar la allowlist a la herramienta PowerShell (y medirla), medir con PowerShell desactivado, o instalar 2.1.351 en el host.

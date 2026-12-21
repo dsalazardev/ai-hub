@@ -104,6 +104,7 @@ npx @dsalazardev/ai-hub-cli install --targets claude
 | `runs` | Telemetría cerrada en `.ai-hub/runs/`: `start`, `event` (`--from-status`), `note`, `end`, `list` |
 | `locks` | Muestra (`show`) o libera explícitamente (`release --yes`) un lock X1; un dueño vivo de este host nunca se libera, y uno de otro host o ilegible solo así |
 | `orchestrate` | `discover` informa presencia, versión y operabilidad de Claude Code, Codex y OpenCode sin leer credenciales; `run --grant <id> --task-file <archivo>` ejecuta una concesión aprobada con el primer harness elegible de `manifest.runner.order` (lock del worktree, contexto canónico, fallback solo antes del arranque, cierre vinculado al run). Elegibles hoy: Claude Code 2.1.330 y Codex 0.172.0 (medidos); OpenCode no verificable |
+| `delivery` | `open <iid>`: único camino de push. Empuja sin forzar la rama de la asociación de la issue (`push_rejected` si el remoto avanzó) y abre la petición de cambio en draft; la última línea es JSON `{ok, reason, changeRequest}`. La invoca el despachador como proceso aparte tras un cierre aceptado, o el propietario; nunca aprueba ni fusiona |
 | `captures` | Lista (`list <archivo>`) o libera (`release <captura> --yes`) las capturas de escrituras externas detectadas; con tres sin liberar el motor no reemplaza ese archivo (`capture_quota_full`) |
 | `control` | `control tick --dry-run [--json] [--issue] [--labels-from] [--online]`: propone, no aplica |
 | `review` | `review consolidate <informes…>`: consolida el panel de refutación por stdout |
@@ -132,7 +133,7 @@ La acción depende de lo que quedó guardado:
   en una terminal), aportando de nuevo el token, el canal y el aprobador.
 - **Guardada.** `ai-hub control enroll --yes`.
 
-`ai-hub help` lista los 32 comandos. `verify` es alias de `gate`.
+`ai-hub help` lista los 33 comandos. `verify` es alias de `gate`.
 
 ### Idea del proyecto
 
@@ -544,6 +545,86 @@ plantilla o no lleva la marca; FAIL si falta) y `advisor:threads`.
 GitLab da a Guest «Create issues» y «Leave comments») y un token con el scope `api` (`read_api` es solo lectura).
 Fuentes: <https://docs.gitlab.com/user/permissions/> y <https://docs.gitlab.com/security/tokens/access_token_scopes/>.
 
+### Despacho desde issues (opt-in)
+
+Apagado por defecto: sin `control.dispatch` nada cambia y `ai-hub control dispatch` sale 0 sin imprimir, sin
+llamar al tracker y sin escribir.
+
+```yaml
+control:
+  dispatch:
+    enabled: true
+    since: "2026-12-17T10:00:00.000Z"   # lo fija --enable; las issues anteriores necesitan --adopt
+    everyMinutes: 15                   # opcional; por defecto, la cadencia del poll
+    maxRounds: 2                       # opcional; nunca por encima de loop.converge.max_rounds del motor
+    isolation:                         # obligatorio para reclamar: el proveedor donde corre el harness
+      provider: docker
+      image: harness-sandbox:1         # una imagen tuya con git y el harness instalados
+      network: bridge                  # 'host' se rechaza
+      env: [CLAUDE_CODE_OAUTH_TOKEN]   # solo nombres de la allowlist: CLAUDE_CODE_OAUTH_TOKEN o ANTHROPIC_API_KEY
+```
+
+| Comando | Qué hace |
+|---|---|
+| `ai-hub control dispatch --enable` | exige `control.labels.mode: unprotected` (si no, sale 2 sin tocar el manifiesto); `enabled: true` y `since` = ahora solo la primera vez (repetir o reactivar no mueve `since`); re-sella `sync.lock.json`; nombra el job `<perfil>-dispatch-<proyecto>` y el script `control-dispatch-<proyecto>.sh` que creará `ai-hub control enroll --yes` |
+| `ai-hub control dispatch --disable` | `enabled: false` (conserva `since` y re-sella el lock): sin reclamos, peticiones ni lanzamientos nuevos; un run ya arrancado sigue hasta su fin |
+| `ai-hub control dispatch --adopt <iid>` | incorpora una issue anterior a `since` o sin fecha de creación, sin tocarla. Ejemplo: `ai-hub control dispatch --adopt 1688` |
+| `ai-hub control dispatch --verify-isolation` | ejecuta las sondas del proveedor con un HOME y credenciales centinela temporales y un remoto local, y registra el resultado en `.ai-hub/runs/control/state/isolation.json` con las versiones y el hash de la configuración |
+| `ai-hub control dispatch` | una invocación del despachador (la que corre el job): una sola acción sobre la issue de menor iid, bajo el lock `dispatch` |
+
+El mapeo de una issue sin marcador vive en `.ai-hub/runs/control/state/dispatch.json` (solo lo escribe el
+despachador; un registro corrupto o de versión más nueva se detiene con `dispatch_registry`). El tick lo lee como
+segunda fuente después de `ai-hub:feature=`; si los dos nombran features distintas, la issue queda sin mapear con
+`mapping_conflict`. La feature y el sello de una issue despachada se leen del árbol confirmado de la rama de su
+asociación, nunca del checkout de control. `decide` no publica nada para ella mientras haya una petición pendiente o
+aprobada sin consumir, un run en `launching` o `running`, o falte el cierre aceptado de su ronda actual, y la
+decisión lleva su ronda; `apply` rechaza con `stale_round`, sin escribir, una decisión de otra ronda o de una ronda
+sin cierre aceptado. Tick y decide no proponen para estas issues las transiciones hacia `ai::in-review`, `ai::done` ni
+`ai::blocked`.
+
+**Activación, paso a paso.**
+
+1. Declara `control.dispatch.isolation` y ejecuta `ai-hub control dispatch --verify-isolation`. Las sondas comprueban,
+   dentro del proveedor, que un `.ai-hub/.env` centinela temporal, el original si existe y el `.env` de un
+   `HERMES_HOME` temporal no se leen, y que un push a un remoto local que acepta desde fuera (solo con el credential
+   store centinela) falla dentro por falta de credenciales, con las refs idénticas, la sonda terminada con todas sus
+   claves y ningún centinela en la salida. Nunca toca el `~/.git-credentials`, el `~/.gitconfig` ni el agente SSH
+   reales. **Riesgo residual:** Docker no limita la salida de red; el aislamiento cubre archivos y credenciales
+   montadas, no servicios alcanzables por red.
+2. Declara `control.labels.mode: unprotected` (las transiciones mecánicas se escriben con relectura y nota; con el modo
+   por defecto, `withhold`, el despacho no avanza y `--enable` se rechaza). `ai-hub control dispatch --enable` fija `since`. Sin una verificación vigente, cada invocación informa
+   `isolation_unverified` una vez y no reclama, no pide ni lanza nada.
+3. `ai-hub control enroll --yes` crea, solo con el despacho activado, el script gestionado
+   `control-dispatch-<proyecto>.sh` (ejecuta únicamente `npx --no-install ai-hub control dispatch`) y el job sin
+   agente `<perfil>-dispatch-<proyecto>` cada `everyMinutes`, con salida a Discord. `enroll --check` comprueba el job
+   y el script, e informa `dispatch: disabled` cuando el despacho está apagado.
+4. Si cambia la versión del proveedor o del harness, la imagen, un montaje, la red, la lista de variables o el perfil,
+   la verificación vence (`ai-hub doctor` nombra la pieza en `control:dispatch` sin ejecutar sondas) y hay que volver
+   al paso 1.
+5. `ai-hub control dispatch --disable` detiene reclamos, peticiones y lanzamientos; el job sigue y no hace nada.
+
+**El recorrido de una issue.** El despachador reclama la issue (`ai::todo` → `ai::in-spec`, con worktree y rama de
+la asociación), pide la ejecución de la etapa con un task file temporal cuyo SHA-256 entra en el hash de la petición,
+y lanza el runner solo tras `aprobar <iid> <hash>`. El runner corre el harness dentro del proveedor, sobre un clon del
+worktree, y el despachador evalúa el cierre: ramas sin divergencia, ningún push, cambios dentro de los efectos de la
+plantilla y un cierre aceptado. Una feature pasa por tres respuestas humanas (ejecución de autoría, spec, ejecución de
+implementación) más el merge; una constitution, por una ejecución más el merge. La entrega (`ai-hub delivery open
+<iid>`) es el único camino de push: sin forzar, abre la petición de cambio en draft y la issue pasa a
+`ai::in-review`; `ai::done` solo llega con el merge que hace una persona.
+
+**El caso #1688.** Una issue creada antes de `since` se adopta con `ai-hub control dispatch --adopt 1688`. Si su
+cuerpo no trae marcador, la autoría de triage decide la pista y escribe `.ai-hub/work/issue-1688/triage.md` con
+`track:`; una pista `constitution` escribe solo `.specify/memory/constitution.md` y va a entrega sin spec.
+
+**Proyecciones en el worktree y en el espacio aislado.** Al reclamar, el despachador ejecuta `ai-hub sync` dentro del
+worktree para que su contexto canónico exista; el runner copia esas proyecciones (los archivos de `sync.lock.json`)
+al clon aislado antes de lanzar el harness. Las proyecciones siguen gitignoreadas y no entran en el commit.
+
+**Qué versiona un consumidor para el despacho.** Un clon de la rama lleva `manifest.yaml`, `.ai-hub/` (salvo `.env`
+y `runs/`) y `.specify/`, pero no las proyecciones de los destinos (`.claude/`, `.opencode/`, `.pi/`, `.cursor/`,
+`.github/{skills,agents,instructions}/`), que `init` deja en `.gitignore`. El contexto canónico del clon falla con
+`projection_missing` hasta ejecutar `ai-hub sync` dentro de él; el consumidor no necesita versionar las proyecciones.
+
 ### Retiro de lo que AI-Hub escribe en el host
 
 Todo lo que la instalación deja en Hermes, fuera del repositorio, tiene un comando que lo retira. `ai-hub control unenroll` (por defecto `--dry-run`; aplica con `--yes`) solo toca lo que pertenece a esta raíz: un script cuyo `REPO=` es otra raíz se nombra y no se modifica.
@@ -551,6 +632,7 @@ Todo lo que la instalación deja en Hermes, fuera del repositorio, tiene un coma
 | Artefacto en el host | Lo escribe | Se retira con |
 |---|---|---|
 | Script y job del poll de este proyecto (`control-poll-<proyecto>.sh`, `<perfil>-poll-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
+| Script y job del despacho de este proyecto (`control-dispatch-<proyecto>.sh`, `<perfil>-dispatch-<proyecto>`) | `control enroll --yes` con el despacho activado | `ai-hub control unenroll --yes` (también si el despacho ya se desactivó y el script sigue) |
 | Par heredado `control-poll.sh` / `ai-hub-control-poll`, ruta `ai-hub-gitlab` y skill `ai-hub-control` (0.17–0.18) | versiones anteriores | `ai-hub control unenroll --yes --legacy` (solo si su `REPO=` o `cd` es esta raíz) |
 | Ruta de GitLab de este proyecto (`ai-hub-gitlab-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |
 | Skill de este proyecto (`skills/ai-hub-control-<proyecto>`) | `init`, `control enroll --yes` | `ai-hub control unenroll --yes` |

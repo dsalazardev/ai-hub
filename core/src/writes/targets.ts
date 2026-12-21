@@ -47,6 +47,8 @@ export const TARGETS: readonly TargetDeclaration[] = [
   { id: 'ai-hubrc', pattern: '.ai-hubrc.json', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['paths.ts'], retention: 0 },
   { id: 'decision-ledger', pattern: '.ai-hub/runs/control/decisions.jsonl', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['control/ledger.ts'], retention: 0 },
   { id: 'durable-state', pattern: '.ai-hub/runs/control/state/**', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['harness/state-store.ts', 'advisor/capabilities.ts', 'advisor/rate.ts'], retention: 0 },
+  { id: 'dispatch-registry', pattern: '.ai-hub/runs/control/state/dispatch.json', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['harness/state-store.ts'], retention: 0 },
+  { id: 'isolation-verification', pattern: '.ai-hub/runs/control/state/isolation.json', ownership: 'harness-state', sensitivity: 'internal', regenerable: true, writers: ['harness/state-store.ts'], retention: 0 },
   { id: 'poll-health', pattern: '.ai-hub/runs/health.json', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['control/health.ts'], retention: 0 },
   { id: 'poll-health-notice', pattern: '.ai-hub/runs/health.json.reported', ownership: 'harness-state', sensitivity: 'internal', regenerable: true, writers: ['control/health.ts'], retention: 0 },
   { id: 'run-telemetry', pattern: '.ai-hub/runs/*/events.jsonl', ownership: 'harness-state', sensitivity: 'internal', regenerable: false, writers: ['harness/runs.ts'], retention: 0 },

@@ -5,6 +5,7 @@ import { runIngest } from './ingest.js';
 import { applyPreapproved, applyReply, expireDecisions, type ApplyOutcome } from './apply.js';
 import { renderDiscord, renderJson } from './render.js';
 import { cmdTick, TICK_USAGE } from './tick.js';
+import { cmdDispatch, DISPATCH_USAGE, type DispatchDeps } from './dispatch.js';
 import { defaultTrackerFetch, trackerFromHarness, TrackerConfigError, TrackerError, type TrackerFetch } from './tracker.js';
 import { openChangeRequest } from '../delivery/change-request.js';
 import { runEnroll, type EnrollMode } from './enroll.js';
@@ -31,6 +32,7 @@ export const CONTROL_USAGE = [
   '     ai-hub control deliver <iid> --target <rama> --summary "<texto>" --evidence "<texto>" --url <issue>',
   '     ai-hub control enroll [--dry-run | --yes | --check [--wait[=segundos]]] [--hermes <ruta>] [--webhook-owner <perfil>]',
   '     ai-hub control unenroll [--dry-run | --yes] [--legacy] [--delete-profile control|advisor[,…]] [--hermes <ruta>]',
+  DISPATCH_USAGE,
 ];
 
 /** Inyección para tests: cliente del tracker y reloj. */
@@ -44,6 +46,8 @@ export interface ControlDeps {
   pollHost?: PollHost | null;
   /** Confirmación por perfil de `unenroll --delete-profile` (tests); ausente = pregunta en la terminal. */
   confirmProfile?: (profile: string) => Promise<boolean>;
+  /** Dobles del despachador (proveedor, sondas, lanzamiento y entrega). */
+  dispatch?: DispatchDeps;
 }
 
 async function readStdin(): Promise<string> {
@@ -103,7 +107,7 @@ async function cmdDecide(args: ParsedArgs, ctx: CliContext): Promise<number> {
     return 2;
   }
   try {
-    const { fresh, settings, barrier, stopped } = await runDecide(ctx.root, {
+    const { fresh, settings, barrier, stopped, registryProblem } = await runDecide(ctx.root, {
       online: Boolean(args.flags.online),
       ...(labelsFrom !== null ? { labelsFrom } : {}),
       ...(issue !== undefined ? { issue } : {}),
@@ -123,6 +127,10 @@ async function cmdDecide(args: ParsedArgs, ctx: CliContext): Promise<number> {
     }
     if (barrier !== null) {
       ctx.io.err(`[ai-hub] registro de decisiones detenido: ${barrier}`);
+      return 1;
+    }
+    if (registryProblem !== undefined) {
+      ctx.io.err(`[ai-hub] dispatch_registry: ${registryProblem}; las issues del despacho no publican decisiones`);
       return 1;
     }
     return 0;
@@ -406,7 +414,7 @@ async function cmdDeliver(args: ParsedArgs, ctx: CliContext): Promise<number> {
 }
 
 const SUBCOMMANDS: Record<string, (args: ParsedArgs, ctx: CliContext) => Promise<number>> = {
-  tick: cmdTick,
+  tick: (args, ctx) => cmdTick(args, ctx, deps.trackerFetch),
   decide: cmdDecide,
   ingest: cmdIngest,
   apply: cmdApply,
@@ -415,6 +423,8 @@ const SUBCOMMANDS: Record<string, (args: ParsedArgs, ctx: CliContext) => Promise
   unenroll: cmdUnenroll,
   poll: cmdPoll,
   deliver: cmdDeliver,
+  dispatch: (args, ctx) =>
+    cmdDispatch(args, ctx, { ...(deps.now ? { now: deps.now } : {}), ...(deps.trackerFetch ? { trackerFetch: deps.trackerFetch } : {}), ...(deps.dispatch ?? {}) }),
 };
 
 export async function cmdControl(args: ParsedArgs, ctx: CliContext): Promise<number> {

@@ -38,7 +38,7 @@ import type { CliContext } from './types.js';
 import { missingClaudeHooks } from '../sync/hooks.js';
 import { checkAgentCapabilities } from '../agents/doctor.js';
 import { checkEnvIgnored, checkEnvKeys, checkTrackerProject, checkTrackerScope, checkTrackerToken, type EnvDoctorOptions } from '../env/doctor.js';
-import { checkControl, checkControlLabels, checkControlScripts, checkControlWebhook } from '../control/doctor.js';
+import { checkControl, checkControlDispatch, checkControlLabels, checkControlScripts, checkControlWebhook } from '../control/doctor.js';
 import { hermesHome, resolveHermes } from '../control/hermes.js';
 import { contextHost } from '../control/onboard-step.js';
 import { controlSettings } from '../control/ledger.js';
@@ -402,6 +402,8 @@ export async function diagnose(ctx: CliContext, options: DoctorOptions = {}): Pr
         ...(options.online ? [await checkTrackerScope(ctx.root, manifest, options)] : []),
         checkControl(manifest),
         ...(checkControlLabels(manifest) ? [checkControlLabels(manifest)!] : []),
+        // issue-driven-orchestration 9.3: estado del despacho y del aislamiento, sin sondas.
+        ...[await checkControlDispatch(ctx.root, manifest)].filter((check): check is NonNullable<typeof check> => check !== null),
         // webhook-operativo 4.3: con plano de control, el webhook declarado debe escuchar; sin bloque es opcional.
         ...(manifest && controlSettings(manifest) !== null
           ? [

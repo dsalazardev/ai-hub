@@ -14,6 +14,8 @@ export interface FakeIssue {
   mergeRequests?: number[];
   /** Autor de la issue (`author` de la API). */
   author?: { id: number; username: string };
+  /** Fecha de creación (`created_at` de la API). */
+  createdAt?: string;
 }
 
 export interface FakeRequest {
@@ -86,7 +88,7 @@ export function fakeGitlab(issues: FakeIssue[], options: FakeGitlabOptions = {})
     }
     return json(200, slice, headers);
   };
-  const view = (issue: FakeIssue) => ({ iid: issue.iid, title: issue.title, labels: [...issue.labels], description: issue.description, ...(issue.author ? { author: issue.author } : {}) });
+  const view = (issue: FakeIssue) => ({ iid: issue.iid, title: issue.title, labels: [...issue.labels], description: issue.description, ...(issue.author ? { author: issue.author } : {}), ...(issue.createdAt ? { created_at: issue.createdAt } : {}) });
   const doFetch: TrackerFetch = async (url, init) => {
     const method = init.method ?? 'GET';
     const parsed = new URL(url);

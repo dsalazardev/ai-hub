@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadManifestContext, type ProjectManifest } from '../manifest/manifest.js';
@@ -49,6 +50,43 @@ export async function readFeatures(root: string): Promise<FeatureState[]> {
     const done = /^\s*[-*] \[[xX]\]/m.test(tasks);
     const open = /^\s*[-*] \[ \]/m.test(tasks);
     features.push({ name: entry.name, missing, inProgress: done && open });
+  }
+  return features;
+}
+
+/**
+ * Features de Spec Kit en `specs/` del árbol confirmado de `ref` (issue-driven-orchestration D2b), con el mismo
+ * criterio que `readFeatures`: sin red, sin worktree y sin ver lo no confirmado. Una ref ilegible devuelve `null`
+ * (la rama no existe o no es válida), nunca una lista vacía que parezca «sin features».
+ */
+export async function readFeaturesAtRef(root: string, ref: string): Promise<FeatureState[] | null> {
+  if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.startsWith('-')) {
+    return null;
+  }
+  const git = (args: string[]): { ok: boolean; out: string } => {
+    const result = spawnSync('git', args, { cwd: root, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    return { ok: result.status === 0, out: result.stdout ?? '' };
+  };
+  if (!git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok) {
+    return null;
+  }
+  const listing = git(['ls-tree', '-r', '--name-only', ref, '--', 'specs/']);
+  if (!listing.ok) {
+    return null;
+  }
+  const byFeature = new Map<string, Set<string>>();
+  for (const line of listing.out.split('\n')) {
+    const match = /^specs\/([^/]+)\/(.+)$/.exec(line.trim());
+    if (match) {
+      byFeature.set(match[1], (byFeature.get(match[1]) ?? new Set()).add(match[2]));
+    }
+  }
+  const features: FeatureState[] = [];
+  for (const name of [...byFeature.keys()].sort()) {
+    const files = byFeature.get(name) as Set<string>;
+    const missing = SEALED_FILES.filter((file) => !files.has(file));
+    const tasks = files.has('tasks.md') ? git(['show', `${ref}:specs/${name}/tasks.md`]).out : '';
+    features.push({ name, missing: [...missing], inProgress: /^\s*[-*] \[[xX]\]/m.test(tasks) && /^\s*[-*] \[ \]/m.test(tasks) });
   }
   return features;
 }

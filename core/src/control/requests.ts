@@ -21,12 +21,19 @@ export interface ExecutionRequestInput {
   seal: string | null;
   limits: { maxMinutes: number };
   expiresAt: string;
+  /**
+   * SHA-256 del task file de una petición despachada (issue-driven-orchestration D21): la persona aprueba exactamente
+   * ese contenido. Solo entra en el hash cuando está definido, así que las peticiones manuales conservan su hash.
+   */
+  taskSha256?: string;
 }
 
 export interface ExecutionRequest extends ExecutionRequestInput {
   id: string;
   status: RequestStatus;
   approver?: string;
+  /** Motivo saneado de `rechazar <iid> <motivo>` (D20). */
+  reason?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -42,6 +49,7 @@ export function requestHash(input: ExecutionRequestInput): string {
     seal: input.seal,
     limits: { maxMinutes: input.limits.maxMinutes },
     expiresAt: input.expiresAt,
+    ...(input.taskSha256 !== undefined ? { taskSha256: input.taskSha256 } : {}),
   });
   return createHash('sha256').update(`ai-hub-request\n${canonical}`).digest('hex');
 }
@@ -68,13 +76,19 @@ export async function openRequests(root: string, iid: number, now: Date): Promis
   );
 }
 
-export async function setRequestStatus(root: string, id: string, status: 'approved' | 'rejected', approver: string, now: Date): Promise<void> {
+/** Saneado del motivo de un rechazo: letras, dígitos, espacios y `.,-`, como mucho 200 caracteres. */
+export function sanitizeReason(reason: string): string {
+  return reason.replace(/[^\p{L}\p{N} .,-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+export async function setRequestStatus(root: string, id: string, status: 'approved' | 'rejected', approver: string, now: Date, reason?: string): Promise<void> {
   await updateState<ExecutionRequest>(root, 'grants', (records) => {
     const current = records[id];
     if (current === undefined || current.status !== 'pending') {
       throw new Error(`la petición ${id.slice(0, 8)} ya no está pendiente; no se cambia`);
     }
-    return { ...records, [id]: { ...current, status, approver, updatedAt: now.toISOString() } };
+    const why = status === 'rejected' && reason !== undefined ? { reason: sanitizeReason(reason) } : {};
+    return { ...records, [id]: { ...current, status, approver, ...why, updatedAt: now.toISOString() } };
   });
 }
 

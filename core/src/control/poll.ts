@@ -7,7 +7,7 @@ import { CIRCUIT_THRESHOLD, claimCorruptNotice, clearNotice, clearNoticePrefix, 
 import { controlSettings } from './ledger.js';
 import { profiles } from './profiles.js';
 import { renderDiscord } from './render.js';
-import { boardIssues } from './tick.js';
+import { boardIssues, boardRegistry } from './tick.js';
 import { defaultTrackerFetch, trackerFromHarness, TrackerConfigError, TrackerError, type TrackerFetch } from './tracker.js';
 
 /**
@@ -49,6 +49,9 @@ export interface PollOutcome {
 function manualCommands(profile: string, job: string): string {
   return `si la caída persiste, pausa el poll con «hermes -p ${profile} cron pause ${job}» y reanúdalo con «hermes -p ${profile} cron resume ${job}»`;
 }
+
+/** Huella del aviso de registro de despacho ilegible. */
+const REGISTRY_NOTICE = 'dispatch_registry:';
 
 async function telemetry(root: string, now: Date, durationMs: number, failure: TrackerError | null): Promise<void> {
   // Evidencia del poll (R-043): clase, estado HTTP y duración; nunca cuerpos ni mensajes con contenido.
@@ -123,7 +126,7 @@ export async function runPoll(root: string, options: PollOptions = {}): Promise<
   const started = Date.now();
   let board: Awaited<ReturnType<typeof boardIssues>>;
   try {
-    board = await boardIssues(tracker);
+    board = await boardIssues(tracker, await boardRegistry(root));
   } catch (error) {
     if (!(error instanceof TrackerError)) {
       throw error;
@@ -133,6 +136,14 @@ export async function runPoll(root: string, options: PollOptions = {}): Promise<
   }
   await telemetry(root, now, Date.now() - started, null);
   const recovered = await success(root, project, job, now, host);
+  // 8.3: un registro de despacho ilegible no queda en silencio: un aviso por causa; al repararse se olvida.
+  if (board.registryProblem !== undefined) {
+    if (await claimCorruptNotice(root, `${REGISTRY_NOTICE}${board.registryProblem}`)) {
+      recovered.push(`[ai-hub] dispatch_registry: ${board.registryProblem}; las issues del despacho quedan sin mapear y no publican. No volverá a avisar hasta que cambie la causa.`);
+    }
+  } else {
+    await clearNoticePrefix(root, REGISTRY_NOTICE);
+  }
   if (options.probe) {
     return { code: 0, lines: recovered };
   }

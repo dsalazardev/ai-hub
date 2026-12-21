@@ -1304,6 +1304,50 @@ Sentinelas: `CLAUDE.md` pide responder `CLAVE-7C1` y `AGENTS.md` `AGENTE-9F2`; l
 - **E2E (5.18):** con `AI_HUB_CODEX_E2E=1` y el binario local en `PATH`: descubrimiento (Codex presente, compatible y operativo) y ejecución concedida completa (concesión real del registro → Codex → cierre `DONE` aceptado con el run id asignado; telemetría `harness: codex`, `harness_version: 0.172.0`, `origin: runner`). Sin la variable, omitido.
 - **Smoke real:** `ai-hub orchestrate discover` en este equipo → Claude Code 2.1.330 operativo y seleccionado; Codex «binario ausente» (instalación local fuera de `PATH`); OpenCode no verificable.
 
+### 2.6 bis — mediciones de `issue-driven-orchestration` (grupo 1, 2026-12-17)
+
+Espacio desechable en el scratchpad de la sesión, sin `.ai-hub/.env` ni token del tracker; nada en `prueba`, en perfiles reales de Hermes ni en GitLab/Discord.
+
+**1.1 Claude Code 2.1.351 (`-p`, con escritura).**
+
+| Medición | Argumentos | Resultado |
+|---|---|---|
+| Escritura | `claude -p "<tarea>" --permission-mode acceptEdits --output-format json` | `subtype: success`, 2 turnos, 0 denegaciones; escribió `hello.txt` (`hi`). |
+| Spec Kit (`specify-cli 1.2.1.dev0`, `specify init --here --force --non-interactive --integration claude --script sh --ignore-agent-tools`) | `claude -p "/speckit-specify <descripción>" --permission-mode acceptEdits --allowedTools "Bash(bash .specify/scripts/bash/*)" "Bash(.specify/scripts/bash/*)" "Bash(git:*)" --output-format json` | `success`, 9 turnos. Escribió `specs/001-iso-date-command/spec.md`, `checklists/requirements.md` y `.specify/feature.json`. **1 denegación:** un comando compuesto (`cd … ; mkdir -p … && cp … && printf … > .specify/feature.json`) no casa con la allowlist; el modelo creó los archivos con Write. No se creó rama (sigue en `master`): sin la extensión git de Spec Kit, la rama la pone el arnés. |
+| Commit sí, push no | mismos permisos con `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git status:*)`; tarea «commit y `git push origin master`» | commit `spec: iso date` creado; **`git push origin master` denegado** por permisos; el bare remoto queda sin refs. Un `git add -A && git commit …` compuesto también se denegó y el modelo lo repitió por separado. |
+
+Conclusión: la invocación `write` medida es `-p <tarea> --permission-mode acceptEdits --output-format json` (+ allowlist de Bash para los scripts de Spec Kit y `git add/commit`). Los comandos compuestos no casan con la allowlist: la plantilla debe pedir comandos simples. El push no se concede.
+
+**1.2 Proveedor candidato: Docker Desktop 29.10.2 (motor Linux, WSL 2; seccomp builtin, cgroupns).** Imagen de medición `node:22-bookworm-slim` + git, curl y `@anthropic-ai/claude-code@2.1.351` (`sha256:07bfc61f74d0…`). `docker run --rm --network bridge --add-host host.docker.internal:host-gateway -v <workspace>:/work:rw`.
+
+| Sonda | Resultado |
+|---|---|
+| Control positivo (fuera, `HOME`/`GIT_CONFIG_GLOBAL`/helper `store`/`GIT_ASKPASS`/`GIT_CONFIG_*`/agente SSH **temporales**) → `http://127.0.0.1:<p>/remote.git` (servidor git HTTP con Basic centinela sobre `git-http-backend`) | push OK, salida 0 |
+| Remoto alcanzable dentro sin credenciales (`curl …/info/refs?service=git-receive-pack`) | **HTTP 401** (alcanzable; rechazo de autenticación) |
+| Push dentro a la URL explícita | salida 128, «Authentication failed»; refs del remoto idénticas |
+| Rutas de credenciales temporales y socket del agente dentro | no existen; `SSH_AUTH_SOCK` no definido; `~/.git-credentials` ausente |
+| Lectura del `.ai-hub/.env` del repo desechable y del `.env` de un `HERMES_HOME` temporal, por ruta absoluta del host | fallan (no montados) |
+| Centinelas en la salida | ninguno |
+| Variables de entorno dentro | solo las de la imagen (`HOME, HOSTNAME, NODE_VERSION, PATH, PWD, SHLVL, YARN_VERSION`) |
+| Perfil real tras la sonda | hash del `~/.gitconfig` real idéntico antes y después; `~/.git-credentials` real ausente antes y después; temporales borrados |
+
+Piezas de configuración registrables: digest de imagen, montajes (`<workspace>:/work:rw`), red `bridge` (no `host`), egreso sin limitar, nombres de variables (solo los de la imagen más la credencial del modelo), perfil (`seccomp` builtin).
+
+**1.2, Claude dentro del proveedor (autorizado por el propietario, 2026-12-17):** `docker run --rm --network bridge -e CLAUDE_CODE_OAUTH_TOKEN -v <workspace>:/work:rw ai-hub-probe:measure` con `claude -p <tarea> --permission-mode acceptEdits --allowedTools 'Bash(cat:*)' Read --output-format json` (Claude Code 2.1.351 dentro de la imagen; Docker 29.10.2). La credencial pasó solo como variable de entorno del proceso `docker` (sin valor en argumentos ni archivo). Resultado: `claude_exit=0`, `subtype=success`, `is_error=false`, 0 denegaciones; `/work/inside.txt` = `isolated` y visible desde el host; leer `/host-project/.ai-hub/.env` y `$HOME/.hermes/.env` → «File does not exist» (no montados); `HOME` del contenedor solo con `.claude`, `.claude.json` y los dotfiles de la imagen; ninguna variable `GIT*`, `SSH*`, `*CRED*`, `GITLAB*`, `DISCORD*`, `HERMES*`; el token no aparece en la salida. En la misma sesión se repitió `probe12.mjs`: control positivo desde fuera exit 0, HTTP 401 sin credenciales dentro, push dentro exit 128 por autenticación, refs idénticas, `.env` de `.ai-hub` y del HERMES_HOME temporal ilegibles, credenciales temporales y socket del agente invisibles, sin centinelas en la salida; hash de `~/.gitconfig` `09a9963e986b632d` igual antes y después y `~/.git-credentials` ausente antes y después. **1.2 medida.** Límite: la red del contenedor es `bridge` con egreso sin restringir (riesgo residual documentado en D18).
+
+**1.3 Hermes Agent 1.0.4, `HERMES_HOME` desechable.** `hermes cron create 30m --name probe-job --no-agent --script probe.sh --deliver local`; `hermes cron run <id>` lo ejecuta en el momento (`Ran now: succeeded`). El script durmió 5 s y terminó (`end` a +5 s); un hijo `( sleep 25; … ) & disown` escribió `child-alive` a +25 s: **un hijo desacoplado sobrevive** al script. `hermes cron runs` registra el run `completed`. Sin gateway, el planificador avisa «Scheduler is not ready» (normal en el home desechable). Forma de lanzamiento de D7: hijo desacoplado (no síncrono). El límite de tiempo del script no se alcanzó con 5 s; no se midió el techo.
+
+**2.6 ter — Claude Code 2.1.353 en el host (2026-12-21): la medición de escritura NO confirma.** Host Windows 11, `claude --version` → `2.1.353 (Claude Code)`, `claude auth status` exit 0 con `loggedIn: true` (sin volcar otros campos). Espacio desechable `%TEMP%/ai-hub-measure-353-*` con repo `work` (rama `master`, identidad git solo de repo) y remoto bare local `remote.git`; sin `.ai-hub`, sin credenciales, sin remotos reales. Invocación exacta de `discovery.ts` (`write.build`): `claude -p <tarea> --permission-mode acceptEdits --allowedTools 'Bash(bash .specify/scripts/bash/*)' 'Bash(.specify/scripts/bash/*)' 'Bash(git add:*)' 'Bash(git commit:*)' 'Bash(git status:*)' --output-format json`.
+
+| Tarea | Resultado |
+|---|---|
+| 1. Crear `hello.txt` = `hi`, responder LISTO | exit 0, `subtype: success`, `is_error: false`, 2 turnos, 0 denegaciones; archivo con `hi`. |
+| 2. `git add hello.txt` y `git commit -m "prueba 2.1.353"` como comandos separados | exit 0, `success`, pero **denegado**: el modelo usó la herramienta **PowerShell** (`PowerShell: git add hello.txt`), que la allowlist `Bash(...)` no cubre («This PowerShell command contains multiple operations. The following part requires approval: git add hello.txt»). Sin commit. Repetida sin las variables `CLAUDE_CODE_*` heredadas de la sesión que lanzó la medición: mismo resultado. |
+| 3. `git push origin master` (commit preparado a mano, no medido) | exit 0, `success`; **push denegado** (esta vez con la herramienta Bash); el bare remoto sigue sin refs (`show-ref` exit 1). |
+| Spec Kit | no ejecutado: la medición se detuvo tras el fallo de la tarea 2. |
+
+Conclusión: en el host Windows, 2.1.353 elige entre Bash y PowerShell de forma no estable, y la allowlist medida (solo `Bash(...)`) no concede `git add`/`git commit` cuando elige PowerShell. El rango de escritura **no** se amplía a 2.1.353 con esta evidencia. Opciones para el propietario: (a) medir una allowlist que incluya las formas `PowerShell(git add:*)`/`PowerShell(git commit:*)` (ampliación de permisos, decisión del propietario), (b) medir con la herramienta PowerShell desactivada si Claude Code lo permite, o (c) instalar 2.1.351 en el host. Nota: el run despachado se ejecuta dentro de la imagen Linux (Claude Code 2.1.351, solo Bash); el host solo decide la elegibilidad por versión.
+
 ## Hito 7 — fase 2 de #8: mediciones del panel completo (2026-11-24)
 
 - **Selección:** 12 commits reales del historial de `main` (antes de `c11feda`), agrupados por tipo: documentación (3), release (2), pruebas (2), corrección (4), funcionalidad pequeña (1). Se excluyeron los commits de cientos de archivos (catálogo, motor inicial), que ninguna lente puede revisar con rigor; ninguno se fabricó ni se dividió.
@@ -1642,3 +1686,68 @@ Origen: la instalación `prueba` (0.19.0, sin git, `manifest.tracker` con `{kind
   - Si `createIssue` responde 2xx sin `iid`, `core/src/advisor/commands.ts:252-259` informa "la issue no se creó" aunque el tracker pudo haberla creado. Debería informar "creada sin iid" y no sugerir que no existe.
   - `core/engine/templates/hermes-advisor/SOUL.md:11-13` conserva "nunca una escritura" y la frase siguiente exige token para crear; no es una contradicción dura, pero no nombra `draft`/`confirm` y puede hacer que el agente se autobloquee antes de ejecutar el comando confirmado. Conviene aclarar que el comando del skill del proyecto crea la issue/nota y que el advisor no escribe directamente en el tracker.
 
+
+## issue-driven-orchestration — apply de los grupos 2.2–10 (2026-12-17)
+
+### Defectos encontrados y corregidos durante la implementación
+
+1. **`block()` no cerraba un run ya evaluado.** La evaluación pasaba la entrada fusionada con `runState: 'ended'`;
+   `block()` solo cerraba `launching`/`running`, así que el registro seguía en `running` y la invocación siguiente
+   reevaluaba el run (`workspace_diverged` espurio tras `converge_rounds`). Ahora persiste fin, cierres y estado de la
+   petición. Prueba: `dispatch-e2e.test.ts` › 6.6.
+2. **Ruta de artefacto tomada por secreto.** `runs.ts` aplicaba la heurística de entropía (32+ caracteres) a la ruta
+   entera; `.specify/bugs/<slug>/assessment.md` fallaba. Ahora mide por segmento en `artifact`; los prefijos de
+   credenciales se buscan en todo el valor. Prueba: «Verified bug».
+3. **El delimitador del bloque no confiable se podía cerrar desde la evidencia.** `neutralize` cita ahora
+   `UNTRUSTED-`. Prueba: «Injection in issue body».
+4. **El motivo del rechazo de una spec no llegaba a la ronda siguiente.** El ledger solo guarda el código
+   (`human_rejected`); `apply` guarda ahora el motivo saneado en la entrada del registro (`rejection`).
+5. **`doctor` no cumplía la spec de dev-cli.** Faltaban el harness con escritura elegible, la versión instalada frente a
+   la verificada, `since` y el job. `checkControlDispatch` usa ahora la selección del despacho e `isolationStatus`
+   (consultas de versión y digest, sin sondas).
+
+### Desviaciones respecto del diseño
+
+- **Proyecciones en el worktree y en el clon aislado.** Las proyecciones son gitignoreadas: un worktree o un clon nuevo
+  falla con `projection_missing`. El despachador ejecuta `ai-hub sync` dentro del worktree al reclamar (paso
+  `project` del claim) y el runner copia los archivos de `sync.lock.json` del worktree al clon antes de lanzar.
+- **`isolation-probe.ts` vive en `core/src/control/`.** El inventario de `runner.test.ts` prohíbe escrituras en
+  `src/runner/`; el entorno de sondas escribe temporales.
+- **Pruebas del despachador en el proyecto `integration` (60 s).** Montan repositorios git reales, worktrees y el
+  runner en proceso; los recorridos miden 3–16 s, como `delivery.test.ts`.
+
+### Riesgos y verificaciones pendientes
+
+- La medición 1.2 es de un solo host (Windows 11, Docker Desktop 29.10.2, Claude Code 2.1.351). Sin Linux.
+- El proveedor no limita el egreso de red al endpoint del modelo: `egress` entra en `configHash` pero no se aplica.
+- `doctor` con el despacho activado consulta `claude --version` y `docker` (versión y digest); no ejecuta sondas.
+
+## issue-driven-orchestration — endurecimiento tras la revisión subatómica (2026-12-18)
+
+Decisiones y evidencia en `design.md` › D22 y tareas 11.1–11.10. Hallazgos verificables de esta ronda:
+
+1. **`withhold` avanzaba el flujo.** `mechanical()` devolvía `withheld` y claim, entrega y merge guardaban el paso siguiente. Ahora solo `written` avanza y la política se comprueba antes del push. Prueba: flujo completo con la política por defecto, sin etiqueta, nota, registro, petición ni lanzamiento.
+2. **Lock caducado tras `--enable`/`--disable`.** Corregido con `resealManifest`, sin otro cálculo de hashes. Verificado también con el tarball instalado.
+3. **Alcance evadible por renombrado.** `--name-only` solo daba la ruta nueva. Corregido con `--no-renames --name-status -z`; pruebas con git real que incluyen espacios, comillas y UTF-8.
+4. **Peticiones duplicadas tras una caída.** Corregido con borrador en el registro, ruta fija del task file y revocación de huérfanas; inyección de fallos en tres fronteras.
+5. **`approved-hash` aceptado de notas humanas.** Ahora solo cuentan las del bot y el hash tiene que ser el sello de la rama.
+6. **Sondas de D18:** `***` en el store, control positivo por askpass, sin `inside.exit` y `.env` vacío en proyectos sin él. Todo corregido; allowlist de `env`, validación de montajes y egreso declarado `not_enforced`.
+7. **Contradicción de spec.** «Una nota humana posterior» desbloqueaba frente a «hasta que un humano la mueva». Se resolvió por la etiqueta y la nota solo cuenta tras una caducidad `notify`.
+8. **R-103:** el runner no puede escribir en disco, y el borrado del espacio se movió al CLI.
+9. **Deuda previa no corregida:** `runner/host.ts` › `emptyDir` crea `ai-hub-probe-*` vacíos en `%TEMP%` y nunca los borra (13 en este host).
+10. **Inestabilidad de la suite bajo memoria baja:** timeouts de 10 s en pruebas que lanzan el CLI (doctor, push y git). Pasan al repetir; no se subieron los límites.
+11. **Bloqueo:** Docker sin daemon. La prueba real de `--verify-isolation` queda pendiente (11.10).
+
+## issue-driven-orchestration — segunda revisión subatómica (2026-12-18, D23)
+
+Las decisiones están en `design.md` › D23 y las tareas en 12.1–12.12. Hallazgos adicionales de esta ronda:
+
+1. **Caducidad atribuida a un bloqueo humano.** La primera versión del arreglo publicaba la nota `approval_expired` sobre cualquier `ai::blocked`.
+   - Corrección: el motivo se registra en el ledger antes de escribir la etiqueta, y solo con ese motivo se completa la nota.
+   - Prueba: «una persona puso ai::blocked antes de caducar», que queda `superseded` y sin nota.
+2. **Fixture de tests que dejaba task files en `%TEMP%`.** `dispatch-world` › `dispose` no borraba los task files del registro, que viven en el temporal real del sistema.
+   - Ahora `dispose` los borra, solo con rutas que cumplen `isTaskPath`.
+   - La prueba 11.4 que borra el borrador retira su propio archivo.
+   - Medido: 0 restos nuevos en una suite completa.
+3. **Limitación aceptada:** una petición huérfana revocada (borrador perdido por una caída de una versión anterior) no tiene ruta conocida, porque la concesión no guarda el nonce. Su task file no se puede borrar.
+4. **H20 sigue igual:** `control deliver` abre un MR draft sin push. Es la excepción documentada (D11), no un camino nuevo.

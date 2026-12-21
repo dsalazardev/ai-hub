@@ -496,9 +496,17 @@ async function writeManifestControl(root: string, answers: ConnectAnswers, notif
   if (updated.state === 'invalid') {
     throw new Error(`manifest.yaml ${updated.problem}; no se puede declarar manifest.control`);
   }
-  if (updated.state === 'unchanged') {
-    // design §D9: el bloque ya coincide y no se reescribe. El sellado se salta solo si el lock sigue íntegro: una
-    // ejecución anterior pudo escribir el bloque y morir antes de sellar, y enrolar con un lock viejo no es aceptable.
+  await resealManifest(root, updated.state, notify);
+}
+
+/**
+ * Sella `sync.lock.json` tras escribir `manifest.yaml` (su fuente): la misma ruta para todo escritor del bloque
+ * `control` (paso de control e `ai-hub control dispatch --enable/--disable`), sin otro cálculo de hashes.
+ * Con el bloque sin cambios, el sellado se salta solo si el lock sigue íntegro (design §D9: una ejecución anterior
+ * pudo escribir el bloque y morir antes de sellar). Falla con `ControlLockError`.
+ */
+export async function resealManifest(root: string, state: 'written' | 'unchanged', notify?: (line: string) => void): Promise<void> {
+  if (state === 'unchanged') {
     const lock = await readLock(root).catch(() => null);
     if (lock !== null && (await checkLockIntegrity(root, lock)).length === 0) {
       return;

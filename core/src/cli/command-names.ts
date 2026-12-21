@@ -33,6 +33,7 @@ export const CLI_COMMAND_NAMES: readonly string[] = [
   'locks',
   'captures',
   'orchestrate',
+  'delivery',
   'control',
   'advisor',
   'review',

@@ -13,8 +13,13 @@ import { acquireLock, projectLockPath, type LockHandle, type LockOptions } from 
 
 /** 5.10: lock exclusivo del worktree; un dueño vivo rechaza la nueva ejecución nombrándolo (`LockHeldError`). */
 export async function lockWorktree(root: string, worktree: string, run: string, options: LockOptions = {}): Promise<LockHandle> {
+  return acquireLock(worktreeLockPath(root, worktree), `ejecución ${run} en el worktree`, { waitMs: 0, ...options });
+}
+
+/** Ruta del lock del worktree (el despachador la inspecciona para saber si un run sigue vivo). */
+export function worktreeLockPath(root: string, worktree: string): string {
   const key = createHash('sha256').update(path.resolve(worktree).toLowerCase()).digest('hex').slice(0, 16);
-  return acquireLock(projectLockPath(root, `worktree-${key}`), `ejecución ${run} en el worktree`, { waitMs: 0, ...options });
+  return projectLockPath(root, `worktree-${key}`);
 }
 
 export interface ProcessResult {
@@ -35,6 +40,32 @@ export interface ProcessRequest {
   env?: Record<string, string>;
   timeoutMs: number;
   tailBytes?: number;
+  /** Claves adicionales que se quitan del entorno heredado: los nombres de `.ai-hub/.env` (nunca sus valores). */
+  stripKeys?: readonly string[];
+  /** Entorno base (pruebas); por defecto, el del proceso. */
+  baseEnv?: NodeJS.ProcessEnv;
+}
+
+/** Prefijos y claves de credenciales que nunca llegan al harness (issue-driven-orchestration D10, 5.8). */
+export const STRIPPED_PREFIXES = ['GITLAB_', 'DISCORD_', 'AI_HUB_TRACKER_', 'GCM_'] as const;
+export const STRIPPED_KEYS = ['GITHUB_TOKEN', 'GH_TOKEN', 'CI_JOB_TOKEN', 'SSH_AUTH_SOCK', 'GIT_ASKPASS', 'GIT_SSH_COMMAND'] as const;
+
+/**
+ * Entorno del harness: el heredado sin las claves de `.ai-hub/.env`, sin los prefijos del tracker, de Discord y del
+ * gestor de credenciales de git, sin el agente SSH ni el askpass, con `GIT_TERMINAL_PROMPT=0` y solo lo añadido por el
+ * runner (el run id). Es defensa adicional: no es aislamiento de lectura ni impide el push (eso es D18).
+ */
+export function sanitizedEnvironment(base: NodeJS.ProcessEnv, extra: Record<string, string> = {}, stripKeys: readonly string[] = []): Record<string, string> {
+  const strip = new Set([...STRIPPED_KEYS, ...stripKeys].map((key) => key.toUpperCase()));
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    const upper = key.toUpperCase();
+    if (value === undefined || strip.has(upper) || STRIPPED_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      continue;
+    }
+    env[key] = value;
+  }
+  return { ...env, GIT_TERMINAL_PROMPT: '0', ...extra };
 }
 
 /** Termina el proceso y todos sus descendientes. Windows: `taskkill /T /F`; POSIX: señal al grupo del proceso. */
@@ -71,7 +102,7 @@ export function runHarnessProcess(request: ProcessRequest): Promise<ProcessResul
     };
     const child = spawn(request.command, request.args, {
       cwd: request.cwd,
-      env: { ...process.env, ...(request.env ?? {}) },
+      env: sanitizedEnvironment(request.baseEnv ?? process.env, request.env ?? {}, request.stripKeys ?? []),
       stdio: ['ignore', 'pipe', 'ignore'],
       // POSIX: grupo propio para poder señalar a todo el árbol; Windows: taskkill /T recorre el árbol.
       detached: process.platform !== 'win32',

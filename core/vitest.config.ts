@@ -44,6 +44,15 @@ export default defineConfig({
             // Entrega: cada caso monta un repositorio git real (worktrees, remoto desnudo, push y merge); medido el
             // 2026-12-03, varios casos pasan de 10 s aislados (11,2–17,1 s).
             'tests/delivery.test.ts',
+            // issue-driven-orchestration 10.x: cada caso monta un consumidor con repositorio git real, worktrees y el
+            // runner en proceso sobre un clon; medido el 2026-12-17, los recorridos pasan de 10 s (7,9–16 s aislados).
+            'tests/dispatch-e2e.test.ts',
+            'tests/dispatch-engine.test.ts',
+            'tests/dispatch-task.test.ts',
+            'tests/dispatch-scenarios.test.ts',
+            'tests/dispatch-hardening.test.ts',
+            // issue-driven-orchestration 12.x: mismos recorridos con git real; medido el 2026-12-18, 6,5–10,1 s aislados.
+            'tests/dispatch-regression.test.ts',
           ],
           testTimeout: 10000,
           hookTimeout: 10000,
@@ -75,6 +84,12 @@ export default defineConfig({
             'tests/idea-input-pty.test.ts',
             'tests/idea-input-e2e.test.ts',
             'tests/delivery.test.ts',
+            'tests/dispatch-e2e.test.ts',
+            'tests/dispatch-engine.test.ts',
+            'tests/dispatch-task.test.ts',
+            'tests/dispatch-scenarios.test.ts',
+            'tests/dispatch-hardening.test.ts',
+            'tests/dispatch-regression.test.ts',
           ],
           testTimeout: 60000,
           hookTimeout: 60000,

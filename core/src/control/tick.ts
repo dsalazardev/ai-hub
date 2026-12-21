@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadEngine, type EngineManifest } from '../engine/engine.js';
-import { readFeatures } from '../cli/gate.js';
+import { readFeatures, readFeaturesAtRef } from '../cli/gate.js';
 import { featureSeal, featureSealAtRef } from '../speckit/seal.js';
 import { lastStatusLine, statusContract } from '../speckit/status.js';
 import { listRuns, readRunEvents, type RunEvent } from '../harness/runs.js';
@@ -11,6 +11,7 @@ import { flagString } from '../cli/args.js';
 import type { FetchLike } from '../env/doctor.js';
 import { type GitlabTracker, projectCause, projectProblem, resolveProject, TrackerConfigError, trackerDescriptor, trackerFromHarness, defaultTrackerFetch, type TrackerFetch } from './tracker.js';
 import type { CliContext, ParsedArgs } from '../cli/types.js';
+import { decisionHold, readRegistry, type DispatchEntry } from './dispatch-registry.js';
 
 /**
  * Plano de control en modo observación (F-04 fase a): calcula y PROPONE transiciones de etiqueta
@@ -20,6 +21,8 @@ import type { CliContext, ParsedArgs } from '../cli/types.js';
 export const DEFAULT_MAX_ROUNDS = 3;
 const HUMAN_ONLY_LABEL = 'ai::spec-ready';
 const DONE_LABEL = 'ai::done';
+/** Destinos que, en una issue del registro de despacho, solo escribe el despachador (D5, D19). */
+const DISPATCHER_LABELS = new Set(['ai::in-review', 'ai::done', 'ai::blocked']);
 
 export interface TickIssue {
   feature: string;
@@ -33,6 +36,11 @@ export interface TickIssue {
   remote?: { state: string; source: EvidenceRank; ref: string };
   /** La nota de estado más reciente no cumple el contrato (R-109): la issue se detiene y se nombra la nota. */
   invalidStatus?: string;
+  /**
+   * Issue mapeada por el registro de despacho (issue-driven-orchestration D2): su feature se lee de la rama de la
+   * asociación y no del checkout de control; `hold` dice por qué decide no publica nada todavía (D20).
+   */
+  dispatch?: { branch: string | null; round: number; hold: string | null };
 }
 
 /** Rango de la evidencia: verificada en este host, verificada por CI, o solo declarada por el motor. */
@@ -78,12 +86,37 @@ export interface TickResult {
   unmapped?: number[];
   /** Issues detenidas con `invalid_status`: su nota de estado más reciente no es válida (R-109). */
   invalidStatus?: Array<{ iid: number; ref: string }>;
+  /** Issues cuyo marcador y registro nombran features distintas: sin propuesta (`mapping_conflict`). */
+  conflicts?: Array<{ iid: number; reason: 'mapping_conflict'; detail: string }>;
+  /** Features despachadas que no se pueden sellar desde su rama (rama ausente o ilegible). */
+  unsealable?: Array<{ iid: number; feature: string; branch: string | null }>;
+  /** El registro de despacho no se pudo leer (`dispatch_registry`): nunca en silencio (8.3). */
+  registryProblem?: string;
 }
 
 /** Marcador que liga una issue a su feature; solo en la descripción. */
 export const FEATURE_MARKER = /ai-hub:feature=(\d{3}-[a-z0-9][a-z0-9-]*)/;
 /** Nota del plano de control con el hash aprobado (§5). */
 export const APPROVED_HASH_MARKER = /ai-hub:approved-hash=([a-f0-9]{64})/;
+
+/**
+ * Hash aprobado de una issue (§5): solo de notas del propio plano de control, la última. Una nota humana con el
+ * marcador nunca cuenta, ni sustituye a la del bot; sin la identidad del bot (`botId` nulo) no se acepta ninguno.
+ * Helper común de tick, apply y el despachador.
+ */
+export function approvedHashFrom(notes: ReadonlyArray<{ body: string; authorId: number | null }>, botId: number | null): string | null {
+  if (botId === null) {
+    return null;
+  }
+  let hash: string | null = null;
+  for (const note of notes) {
+    const found = APPROVED_HASH_MARKER.exec(note.body)?.[1];
+    if (found !== undefined && note.authorId === botId) {
+      hash = found;
+    }
+  }
+  return hash;
+}
 
 function labelOf(engine: EngineManifest, labels: string[]): string | null {
   return labels.find((label) => engine.labels.includes(label)) ?? null;
@@ -149,6 +182,12 @@ export function computeTick(engine: EngineManifest, input: TickInput): TickResul
     if (proposed === HUMAN_ONLY_LABEL) {
       proposed = current;
       reason = `${reason}; ai::spec-ready solo lo aprueba un humano`;
+    }
+    // D19: en una issue del registro, las transiciones de `exit_effects` hacia revisión, cierre o bloqueo las aplica el
+    // despachador; el tick no las propone. Las propuestas humanas (KILL/INVALID) y `preapproved` siguen.
+    if (issue?.dispatch !== undefined && !human && proposed !== current && proposed !== null && DISPATCHER_LABELS.has(proposed)) {
+      reason = `${reason}; ${proposed} lo aplica el despachador`;
+      proposed = current;
     }
     const source = input.sources?.[feature];
     if (proposed === DONE_LABEL && proposed !== current && source?.rank === 'remote') {
@@ -269,7 +308,7 @@ export interface TickOptions {
   /** Cliente del tracker para listar el tablero (`--online` sin `--labels-from`). */
   trackerFetch?: TrackerFetch;
   /** Tablero ya leído por quien llama (decide, ingest): evita una segunda lectura. */
-  board?: { issues: TickIssue[]; unmapped: number[] };
+  board?: Board;
   /** Rama o commit del espejo del que leer los artefactos para el sello (D3); sin ella, el árbol de trabajo. */
   ref?: string;
 }
@@ -280,21 +319,51 @@ export async function sealFor(root: string, feature: string, ref?: string): Prom
   return (ref ? featureSealAtRef(root, ref, dir) : featureSeal(root, dir)).catch(() => null);
 }
 
+/** Tablero leído del tracker, con las issues mapeadas, las no mapeadas y los conflictos de mapeo. */
+export interface Board {
+  issues: TickIssue[];
+  unmapped: number[];
+  conflicts?: Array<{ iid: number; reason: 'mapping_conflict'; detail: string }>;
+  /** El registro de despacho no se pudo leer (`dispatch_registry`): sus issues quedan sin mapear. */
+  registryProblem?: string;
+}
+
+/**
+ * Registro de despacho para el tablero, en solo lectura (D2). Sin archivo, vacío. Uno ilegible no detiene el flujo
+ * con marcador: sus issues quedan sin mapear y se nombra el problema.
+ */
+export async function boardRegistry(root: string): Promise<{ entries: Map<number, DispatchEntry>; problem?: string }> {
+  const read = await readRegistry(root);
+  return read.ok ? { entries: read.entries } : { entries: new Map(), problem: `${read.reason}: ${read.detail}` };
+}
+
 /**
  * Tablero desde el tracker (solo GET): issues abiertas con etiqueta `ai::`, mapeadas por el marcador de la
- * descripción; el hash aprobado sale solo de la última nota del propio plano de control con su marcador.
+ * descripción y, sin marcador, por la feature que registra el despacho para su iid (D2); el hash aprobado sale solo de
+ * la última nota del propio plano de control con su marcador.
  */
-export async function boardIssues(tracker: GitlabTracker): Promise<{ issues: TickIssue[]; unmapped: number[] }> {
+export async function boardIssues(tracker: GitlabTracker, registry: { entries: Map<number, DispatchEntry>; problem?: string } = { entries: new Map() }): Promise<Board> {
   const issues: TickIssue[] = [];
   const unmapped: number[] = [];
+  const conflicts: NonNullable<Board['conflicts']> = [];
   const botId = await tracker.currentUserId();
   const contract = statusContract(await loadEngine());
   for (const issue of await tracker.labelledIssues()) {
-    const feature = FEATURE_MARKER.exec(issue.description)?.[1];
+    const marker = FEATURE_MARKER.exec(issue.description)?.[1];
+    const entry = registry.entries.get(issue.iid);
+    const registered = entry?.feature ?? undefined;
+    if (marker !== undefined && registered !== undefined && marker !== registered) {
+      unmapped.push(issue.iid);
+      conflicts.push({ iid: issue.iid, reason: 'mapping_conflict', detail: `el marcador nombra ${marker} y el registro de despacho ${registered}` });
+      continue;
+    }
+    const feature = marker ?? registered;
     if (!feature) {
       unmapped.push(issue.iid);
       continue;
     }
+    const dispatch: TickIssue['dispatch'] =
+      marker === undefined && entry !== undefined ? { branch: entry.branch, round: entry.round, hold: decisionHold(entry) } : undefined;
     let approvedHash: string | undefined;
     // R-109 (4.84): primero se elige la nota más reciente (id mayor) de la issue o de sus MR cuya última línea
     // empieza por el prefijo del cierre, y después se valida. Si es inválida, la issue se detiene con
@@ -307,11 +376,9 @@ export async function boardIssues(tracker: GitlabTracker): Promise<{ issues: Tic
       }
       remote = { id, state: lastStatusLine(body, contract)?.state ?? null, ref, mr };
     };
-    for (const note of await tracker.issueNotes(issue.iid)) {
-      const hash = APPROVED_HASH_MARKER.exec(note.body)?.[1];
-      if (hash && botId !== null && note.authorId === botId) {
-        approvedHash = hash;
-      }
+    const notes = await tracker.issueNotes(issue.iid);
+    approvedHash = approvedHashFrom(notes, botId) ?? undefined;
+    for (const note of notes) {
       consider(note.id, note.body, `nota de la issue #${issue.iid}`, null);
     }
     const name = tracker.changeRequestName;
@@ -343,26 +410,38 @@ export async function boardIssues(tracker: GitlabTracker): Promise<{ issues: Tic
       ...(approvedHash ? { approvedHash } : {}),
       ...(evidence ? { remote: evidence } : {}),
       ...(invalidStatus !== undefined ? { invalidStatus } : {}),
+      ...(dispatch !== undefined ? { dispatch } : {}),
     });
   }
-  return { issues, unmapped };
+  return {
+    issues,
+    unmapped,
+    ...(conflicts.length > 0 ? { conflicts } : {}),
+    ...(registry.problem !== undefined ? { registryProblem: registry.problem } : {}),
+  };
 }
 
 export async function runTick(root: string, options: TickOptions): Promise<TickResult> {
   const engine = await loadEngine();
   const manifest = (await loadManifestContext(root)).manifest;
-  const features = (await readFeatures(root)).map((feature) => feature.name);
+  const checkout = (await readFeatures(root)).map((feature) => feature.name);
   let issues: TickIssue[] = [];
   let unmapped: number[] | undefined;
+  let conflicts: NonNullable<TickResult['conflicts']> = [];
+  let registryProblem: string | undefined;
   if (options.labelsFrom !== undefined) {
     issues = parseIssues(JSON.parse(await fs.readFile(path.resolve(root, options.labelsFrom), 'utf8')));
   } else if (options.board) {
     issues = options.board.issues;
     unmapped = options.board.unmapped;
+    conflicts = [...(options.board.conflicts ?? [])];
+    registryProblem = options.board.registryProblem;
   } else if (options.online) {
-    const board = await boardIssues(await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch));
+    const board = await boardIssues(await trackerFromHarness(root, manifest, options.trackerFetch ?? defaultTrackerFetch), await boardRegistry(root));
     issues = board.issues;
     unmapped = board.unmapped;
+    conflicts = [...(board.conflicts ?? [])];
+    registryProblem = board.registryProblem;
   }
   if (options.issue !== undefined) {
     issues = issues.filter((item) => item.iid === options.issue);
@@ -370,11 +449,41 @@ export async function runTick(root: string, options: TickOptions): Promise<TickR
   if (options.online && options.labelsFrom !== undefined && !options.board) {
     issues = await onlineLabels(root, manifest, issues, options.fetch ?? ((target, init) => fetch(target, init)));
   }
+  // D2b: una feature despachada se lee de su rama; si una issue con marcador ya la usa, la despachada queda en
+  // `mapping_conflict` (una sola propuesta por feature). El homónimo del checkout no se usa para la despachada.
+  const manual = new Set(issues.filter((item) => item.dispatch === undefined).map((item) => item.feature));
+  const dispatched = new Map<string, TickIssue>();
+  for (const item of issues.filter((entry) => entry.dispatch !== undefined)) {
+    if (manual.has(item.feature) || dispatched.has(item.feature)) {
+      conflicts.push({ iid: item.iid as number, reason: 'mapping_conflict', detail: `la feature ${item.feature} ya la mapea otra issue` });
+      unmapped = [...(unmapped ?? []), item.iid as number];
+      continue;
+    }
+    dispatched.set(item.feature, item);
+  }
+  issues = issues.filter((item) => item.dispatch === undefined || dispatched.get(item.feature) === item);
+  const features = [...checkout, ...[...dispatched.keys()].filter((feature) => !checkout.includes(feature))];
   const selected = options.issue !== undefined ? features.filter((feature) => issues.some((item) => item.feature === feature)) : features;
   const seals: Record<string, string | null> = {};
+  const unsealable: NonNullable<TickResult['unsealable']> = [];
   for (const feature of selected) {
-    seals[feature] = await sealFor(root, feature, options.ref);
+    const owner = dispatched.get(feature);
+    if (owner?.dispatch !== undefined) {
+      const branch = owner.dispatch.branch;
+      const onBranch = branch === null ? null : await readFeaturesAtRef(root, branch);
+      seals[feature] = branch === null || onBranch === null || !onBranch.some((item) => item.name === feature) ? null : await sealFor(root, feature, branch);
+      if (seals[feature] === null) {
+        unsealable.push({ iid: owner.iid as number, feature, branch: owner.dispatch.branch });
+      }
+    } else {
+      seals[feature] = await sealFor(root, feature, options.ref);
+    }
   }
+  const extra = {
+    ...(conflicts.length > 0 ? { conflicts } : {}),
+    ...(unsealable.length > 0 ? { unsealable } : {}),
+    ...(registryProblem !== undefined ? { registryProblem } : {}),
+  };
   const engineLimit = engine.loop?.converge?.max_rounds ?? DEFAULT_MAX_ROUNDS;
   const maxRounds = Math.min(engineLimit, manifest.policy.maxRounds ?? engineLimit);
   const reports: string[] = [];
@@ -386,7 +495,7 @@ export async function runTick(root: string, options: TickOptions): Promise<TickR
   const runs = await collectRunsInput(root);
   if (unmapped === undefined) {
     // Modos de 0.11.0 (archivo de etiquetas o sin tracker): solo runs locales, salida intacta.
-    return computeTick(engine, { features: selected, issues, seals, maxRounds, reports, ...runs });
+    return { ...computeTick(engine, { features: selected, issues, seals, maxRounds, reports, ...runs }), ...extra };
   }
   // Tablero: un run local manda; si no hay, la línea de estado del motor cuenta con su rango (remota o pipeline).
   const latest = { ...runs.latest };
@@ -404,7 +513,7 @@ export async function runTick(root: string, options: TickOptions): Promise<TickR
   // R-109: una issue cuya última nota de estado es inválida no recibe propuestas hasta un cierre válido.
   const invalid = issues.filter((item) => item.invalidStatus !== undefined && item.iid !== undefined);
   if (invalid.length === 0) {
-    return { ...result, unmapped };
+    return { ...result, unmapped, ...extra };
   }
   const stopped = new Set(invalid.map((item) => item.iid));
   return {
@@ -412,6 +521,7 @@ export async function runTick(root: string, options: TickOptions): Promise<TickR
     proposals: result.proposals.filter((proposal) => proposal.iid === null || !stopped.has(proposal.iid)),
     unmapped,
     invalidStatus: invalid.map((item) => ({ iid: item.iid as number, ref: item.invalidStatus as string })),
+    ...extra,
   };
 }
 
@@ -420,7 +530,7 @@ const USAGE = 'Uso: ai-hub control tick --dry-run [--json] [--issue <iid>] [--la
 export const TICK_USAGE = USAGE;
 
 /** `ai-hub control tick`: salida y códigos de 0.11.0; el modo que lista el tablero añade las no mapeadas. */
-export async function cmdTick(args: ParsedArgs, ctx: CliContext): Promise<number> {
+export async function cmdTick(args: ParsedArgs, ctx: CliContext, trackerFetch?: TrackerFetch): Promise<number> {
   if (!args.flags['dry-run']) {
     ctx.io.err('control tick solo propone (--dry-run): aplicar etiquetas, comentar o lanzar agentes es de hermes-control');
     return 2;
@@ -437,14 +547,20 @@ export async function cmdTick(args: ParsedArgs, ctx: CliContext): Promise<number
       issue: issueRaw === null ? undefined : Number.parseInt(issueRaw, 10),
       online: Boolean(args.flags.online),
       ...(flagString(args, 'ref') !== null ? { ref: flagString(args, 'ref') ?? undefined } : {}),
+      ...(trackerFetch ? { trackerFetch } : {}),
     });
   } catch (error) {
     ctx.io.err((error as Error).message);
     return 2;
   }
+  // 8.3: un registro de despacho ilegible se nombra y la salida es 1 (sus issues quedaron sin mapear).
+  const registryCode = result.registryProblem !== undefined ? 1 : 0;
+  if (result.registryProblem !== undefined) {
+    ctx.io.err(`[ai-hub] dispatch_registry: ${result.registryProblem}; las issues del despacho quedan sin mapear`);
+  }
   if (args.flags.json) {
     ctx.io.out(JSON.stringify(result, null, 2));
-    return 0;
+    return registryCode;
   }
   ctx.io.out(`control tick (dry-run): ${result.proposals.length} feature(s); no se escribió ni movió nada`);
   for (const item of result.proposals) {
@@ -459,5 +575,11 @@ export async function cmdTick(args: ParsedArgs, ctx: CliContext): Promise<number
   if (result.unmapped !== undefined) {
     ctx.io.out(`issues sin marcador ai-hub:feature=: ${result.unmapped.length === 0 ? '0' : result.unmapped.map((iid) => `#${iid}`).join(', ')}`);
   }
-  return 0;
+  for (const item of result.conflicts ?? []) {
+    ctx.io.out(`  #${item.iid}: ${item.reason}: ${item.detail}`);
+  }
+  for (const item of result.unsealable ?? []) {
+    ctx.io.out(`  #${item.iid}: ${item.feature} no se puede sellar desde la rama ${item.branch ?? '(sin rama)'}`);
+  }
+  return registryCode;
 }

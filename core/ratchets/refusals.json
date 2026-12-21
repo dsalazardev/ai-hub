@@ -640,6 +640,36 @@
     "template": "orchestrate: la concesión está ligada a un sello; indica --feature specs/<NNN-slug> para recalcularlo"
   },
   {
+    "file": "cli/orchestrate.ts",
+    "emitter": "io.err",
+    "template": "orchestrate: task_file_consume_required: la concesión es de un despacho (tiene task file vinculado); ejecútala con --task-file-consume. No se consume ni se lanza nada"
+  },
+  {
+    "file": "cli/orchestrate.ts",
+    "emitter": "throw Error",
+    "template": "projection_missing: el worktree no tiene {}"
+  },
+  {
+    "file": "cli/orchestrate.ts",
+    "emitter": "throw Error",
+    "template": "projection_missing: falta la fuente {} en el worktree (ejecuta ai-hub sync)"
+  },
+  {
+    "file": "cli/orchestrate.ts",
+    "emitter": "throw Error",
+    "template": "projection_unsafe: {} no es una ruta relativa del proyecto"
+  },
+  {
+    "file": "cli/orchestrate.ts",
+    "emitter": "throw Error",
+    "template": "projection_unsafe: {} resuelve fuera del espacio aislado"
+  },
+  {
+    "file": "cli/orchestrate.ts",
+    "emitter": "throw Error",
+    "template": "projection_unsafe: {} sale del espacio aislado"
+  },
+  {
     "file": "cli/run.ts",
     "emitter": "io.err",
     "template": "[FAIL] {}"
@@ -737,16 +767,6 @@
   {
     "file": "control/apply.ts",
     "emitter": "return code 1",
-    "template": "#{}: el sello actual no coincide con el aprobado; la spec cambió y necesita otra aprobación"
-  },
-  {
-    "file": "control/apply.ts",
-    "emitter": "return code 1",
-    "template": "#{}: el sello no coincide con el hash aprobado (fail-closed); no se pasa a {}"
-  },
-  {
-    "file": "control/apply.ts",
-    "emitter": "return code 1",
     "template": "#{}: la decisión {} se aplica por su sello, no por respuesta; no se escribe nada"
   },
   {
@@ -792,6 +812,16 @@
   {
     "file": "control/apply.ts",
     "emitter": "return code 1",
+    "template": "#{}: stale_round: {}; no se aplica la decisión {}"
+  },
+  {
+    "file": "control/apply.ts",
+    "emitter": "return code 1",
+    "template": "#{}: tracker_identity: el tracker no devuelve la identidad del bot; no se escribe nada y la decisión {} sigue abierta"
+  },
+  {
+    "file": "control/apply.ts",
+    "emitter": "return code 1",
     "template": "#{}: WIP lleno ({}/{} en {}: {}); la decisión sigue pendiente"
   },
   {
@@ -801,8 +831,18 @@
   },
   {
     "file": "control/apply.ts",
+    "emitter": "return code 1",
+    "template": "registro de decisiones detenido: {}; no se aplica ninguna decisión preaprobada"
+  },
+  {
+    "file": "control/apply.ts",
     "emitter": "throw ControlConfigError",
     "template": "manifest.control.approvers está vacío: las aprobaciones están desactivadas"
+  },
+  {
+    "file": "control/apply.ts",
+    "emitter": "throw ControlConfigError",
+    "template": "tracker_identity: el tracker no devuelve la identidad del bot; no se publica la nota"
   },
   {
     "file": "control/capabilities.ts",
@@ -852,6 +892,11 @@
   {
     "file": "control/cli.ts",
     "emitter": "io.err",
+    "template": "[ai-hub] dispatch_registry: {}; las issues del despacho no publican decisiones"
+  },
+  {
+    "file": "control/cli.ts",
+    "emitter": "io.err",
     "template": "[ai-hub] registro de decisiones detenido: {}"
   },
   {
@@ -863,6 +908,51 @@
     "file": "control/decide.ts",
     "emitter": "throw ControlConfigError",
     "template": "el plano de control necesita manifest.control (aprobadores, ttlHours, expire)"
+  },
+  {
+    "file": "control/dispatch-task.ts",
+    "emitter": "throw Error",
+    "template": "nonce de task file inválido"
+  },
+  {
+    "file": "control/dispatch-task.ts",
+    "emitter": "throw Error",
+    "template": "task_file_unverified: el task file escrito no coincide con su hash"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "--enable, --disable, --verify-isolation y --adopt <iid> no se combinan; --adopt necesita un número de issue {}"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "{}: falló {}: {}"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "dispatch_registry: {}"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "el despacho necesita manifest.control (ejecuta ai-hub init con el paso de control, o declara aprobadores y canal)"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "el despacho sigue detenido (isolation_unverified): no se reclama, no se pide ni se lanza nada"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "isolation_unverified: ningún harness con escritura verificada y Spec Kit en manifest.targets; no hay nada que verificar"
+  },
+  {
+    "file": "control/dispatch.ts",
+    "emitter": "io.err",
+    "template": "label_update_unprotected: control.labels.mode no es unprotected y el tracker no ofrece actualización condicional; el despacho no se activa. Acción: declara control.labels.mode: unprotected en manifest.yaml (las transiciones mecánicas se escriben con relectura y nota) y repite --enable."
   },
   {
     "file": "control/enroll.ts",
@@ -903,6 +993,11 @@
     "file": "control/identity.ts",
     "emitter": "throw Error",
     "template": "no hay un nombre libre para la copia protegida de SOUL.md en {}"
+  },
+  {
+    "file": "control/isolation-probe.ts",
+    "emitter": "throw Error",
+    "template": "sonda de aislamiento: {} falló ({})"
   },
   {
     "file": "control/ledger.ts",
@@ -1037,6 +1132,11 @@
   {
     "file": "control/tick.ts",
     "emitter": "io.err",
+    "template": "[ai-hub] dispatch_registry: {}; las issues del despacho quedan sin mapear"
+  },
+  {
+    "file": "control/tick.ts",
+    "emitter": "io.err",
     "template": "control tick solo propone (--dry-run): aplicar etiquetas, comentar o lanzar agentes es de hermes-control"
   },
   {
@@ -1163,6 +1263,26 @@
     "file": "delivery/change-request.ts",
     "emitter": "throw Error",
     "template": "#{}: sin asociación de entrega; no se abre ninguna petición de cambio"
+  },
+  {
+    "file": "delivery/cli.ts",
+    "emitter": "io.err",
+    "template": "#{}: change_request_failed: {}"
+  },
+  {
+    "file": "delivery/cli.ts",
+    "emitter": "io.err",
+    "template": "#{}: delivery_base_missing (configuration): manifest.delivery.base no declara una rama válida; no se empuja nada ni se abre el draft"
+  },
+  {
+    "file": "delivery/cli.ts",
+    "emitter": "io.err",
+    "template": "#{}: push_rejected: {}; integra la rama remota a mano (sin forzar) y vuelve a intentarlo"
+  },
+  {
+    "file": "delivery/cli.ts",
+    "emitter": "io.err",
+    "template": "#{}: sin asociación de entrega; no se empuja nada"
   },
   {
     "file": "frontmatter.ts",

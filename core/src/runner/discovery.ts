@@ -41,6 +41,17 @@ export interface HarnessDeclaration {
    */
   headless: (CommandDeclaration & { build(task: string): string[]; output(stdout: string): { text: string; sessionId: string | null } }) | null;
   session: SessionDeclaration | null;
+  /**
+   * Invocación sin interfaz **con escritura** (issue-driven-orchestration 1.5): solo la medida, con su rango de versiones
+   * cerrado en la versión medida. Ausente o `null` = escribir no se midió para este harness: una etapa que escribe lo
+   * descarta con `write_unverified`. La invocación de solo lectura (`headless`) no cambia.
+   */
+  write?: WriteDeclaration | null;
+}
+
+export interface WriteDeclaration extends CommandDeclaration {
+  range: { min: string; max: string };
+  build(task: string): string[];
 }
 
 const semver = (stdout: string): string | null => /(\d+\.\d+\.\d+)/.exec(stdout)?.[1] ?? null;
@@ -59,11 +70,18 @@ function jsonLines(stdout: string): Array<Record<string, unknown>> {
 }
 
 const EVIDENCE_26 = '.planning/findings.md › Hito 2 › 2.6 (2026-11-24)';
+const EVIDENCE_26_BIS = '.planning/findings.md › Hito 2 › 2.6 bis (2026-12-17)';
+
+/**
+ * Escritura medida de Claude Code 2.1.351 (2.6 bis): `acceptEdits` concede Write/Edit; Bash solo para los scripts de
+ * Spec Kit y `git add`/`commit`/`status`. `git push` no se concede (la medición lo vio denegado).
+ */
+const CLAUDE_WRITE_TOOLS = ['Bash(bash .specify/scripts/bash/*)', 'Bash(.specify/scripts/bash/*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git status:*)'];
 
 /**
  * Declaraciones por harness y versión (2.6, D-31). Solo lo medido: el rango de versiones se cierra en la versión
- * medida; la ejecución sin interfaz usa los argumentos medidos (sin permisos de escritura: escribir no se midió). Una
- * verificación de un harness no habilita a otro.
+ * medida; la ejecución sin interfaz usa los argumentos medidos, de solo lectura. La escritura se declara aparte (`write`)
+ * y solo donde se midió (2.6 bis: Claude Code 2.1.351). Una verificación de un harness no habilita a otro.
  */
 export const HARNESS_DECLARATIONS: readonly HarnessDeclaration[] = [
   {
@@ -89,6 +107,12 @@ export const HARNESS_DECLARATIONS: readonly HarnessDeclaration[] = [
       },
       resumeArgs: (id) => ['--resume', id],
       evidence: EVIDENCE_26,
+    },
+    write: {
+      args: ['-p', '<tarea>', '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, '--output-format', 'json'],
+      evidence: EVIDENCE_26_BIS,
+      range: { min: '2.1.351', max: '2.1.351' },
+      build: (task) => ['-p', task, '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, '--output-format', 'json'],
     },
   },
   {
@@ -202,11 +226,17 @@ export interface Selection {
   skipped: Array<{ id: string; reason: string }>;
 }
 
-/** Orden configurable (por defecto Claude Code, Codex, OpenCode): el primero presente, compatible y operable. */
+/**
+ * Orden configurable (por defecto Claude Code, Codex, OpenCode): el primero presente, compatible y operable. Con
+ * `mode: 'write'`, solo cuenta un harness con invocación de escritura medida, y la compatibilidad se juzga con el rango
+ * de esa invocación; sin ella se descarta antes de arrancar con `write_unverified`.
+ */
 export async function selectHarness(
   declarations: readonly HarnessDeclaration[],
   deps: DiscoveryDeps,
   order: readonly string[] = DEFAULT_HARNESS_ORDER,
+  mode: 'read' | 'write' = 'read',
+  options: { speckit?: (id: string) => boolean } = {},
 ): Promise<Selection> {
   const eligible: Discovery[] = [];
   const skipped: Array<{ id: string; reason: string }> = [];
@@ -216,7 +246,17 @@ export async function selectHarness(
       skipped.push({ id, reason: 'sin declaración para este harness' });
       continue;
     }
-    const found = await discoverHarness(declaration, deps);
+    // issue-driven-orchestration 5.9: una etapa con Spec Kit solo elige un harness cuyo destino nativo lo proyecta.
+    if (options.speckit !== undefined && !options.speckit(id)) {
+      skipped.push({ id, reason: `speckit_unavailable: el destino nativo de ${id} no proyecta Spec Kit o no está en manifest.targets` });
+      continue;
+    }
+    if (mode === 'write' && (declaration.write === undefined || declaration.write === null)) {
+      skipped.push({ id, reason: 'write_unverified: sin invocación de escritura medida para este harness' });
+      continue;
+    }
+    const effective = mode === 'write' && declaration.write ? { ...declaration, version: { ...declaration.version, range: declaration.write.range } } : declaration;
+    const found = await discoverHarness(effective, deps);
     if (found.reason === null) {
       eligible.push(found);
     } else {

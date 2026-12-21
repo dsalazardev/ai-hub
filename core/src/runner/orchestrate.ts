@@ -3,15 +3,18 @@ import { LockHeldError } from '../harness/lock.js';
 import { appendRunEvent } from '../harness/runs.js';
 import { readState, updateState, type ExecutionIndexEntry } from '../harness/state-store.js';
 import { assignRun, bindClosing, harnessEnvironment, recordContext, verifyCanonicalContext, type ContextDeps } from './execution.js';
-import { describeNoCandidate, selectHarness, type DiscoveryDeps, type HarnessDeclaration } from './discovery.js';
+import { describeNoCandidate, selectHarness, type DiscoveryDeps, type HarnessDeclaration, type Selection } from './discovery.js';
+import { isToolId } from '../sync/targets.js';
 import { ensureRunIssue, lockWorktree, postNoteOnce, runWithFallback, type Attempt, type NoteSink, type RunIssueSink } from './process.js';
 
 /**
  * Orquestación de una ejecución concedida (R-093–R-103): concesión verificada → harness seleccionado → contexto
- * canónico verificado → run id → lock del worktree → consumo exclusivo de la concesión → arranque con fallback solo
- * antes del arranque → cierre vinculado al run, o retención para reconciliar. Cada paso es un componente probado por
- * separado; aquí se encadenan. El lanzador es inyectable: el real solo arranca harnesses con ejecución sin interfaz
- * declarada y verificada, y hoy ninguno la tiene (2.6), así que la ejecución real queda deshabilitada.
+ * canónico verificado → run id → lock del worktree → consumo exclusivo de la concesión → registro del run → arranque
+ * con fallback solo antes del arranque → cierre vinculado al run, o retención para reconciliar. Cada paso es un
+ * componente probado por separado; aquí se encadenan. El lanzador es inyectable: el real solo arranca un harness con
+ * una invocación sin interfaz declarada desde una medición (2.6: lectura de Claude Code y Codex; 2.6 bis: escritura de
+ * Claude Code 2.1.351). Una ejecución despachada (issue-driven-orchestration) usa además la invocación de escritura,
+ * corre dentro del proveedor de aislamiento verificado y recibe el task file por `--task-file-consume`.
  */
 
 export interface LaunchResult {
@@ -32,7 +35,13 @@ export interface ExecutionRequestInput {
   contextProject: string;
   /** Ruta absoluta del worktree concedido. */
   worktreePath: string;
-  target: string;
+  /**
+   * Destino pedido (`--target`). El contexto se verifica siempre contra el destino nativo del harness seleccionado: si
+   * se pasa y no coincide, se rechaza (`target_mismatch`); si no se pasa, se usa el del seleccionado.
+   */
+  target?: string;
+  /** Destino de un harness sin destino nativo de sync (p. ej. Codex lee AGENTS.md): `manifest.targets[0]`. */
+  defaultTarget?: string;
   task: string;
   order?: readonly string[];
   now?: Date;
@@ -45,6 +54,13 @@ export interface ExecutionDeps {
   context?: ContextDeps;
   notes?: NoteSink;
   runIssues?: RunIssueSink & { enabled?: boolean };
+  /** Selección precalculada (ejecución despachada: modo escritura y Spec Kit). */
+  selection?: Selection;
+  /**
+   * Tras registrar el run en el índice (D21: «arrancado»): borra el task file y prepara el espacio aislado. Devuelve el
+   * directorio de trabajo del harness y lo que el índice debe guardar.
+   */
+  afterRegistered?: (run: string) => Promise<{ cwd?: string; index?: Partial<RunIndex> }>;
 }
 
 export type ExecutionOutcome =
@@ -61,7 +77,23 @@ async function index(root: string, run: string, patch: Partial<RunIndex>): Promi
 export interface RunIndex extends ExecutionIndexEntry {
   harness?: string;
   session?: string;
-  state?: 'running' | 'held' | 'completed' | 'reconciled';
+  state?: 'running' | 'held' | 'completed' | 'reconciled' | 'refused';
+  /** Concesión consumida por el run (o rechazada antes del arranque, en un registro `refusal-<concesión>`). */
+  grant?: string;
+  /** Espacio de trabajo aislado y su cabeza inicial (ejecución despachada). */
+  workspace?: string;
+  startHead?: string;
+  /** Resultado del cierre: solo estado, artefacto y códigos; nunca la salida. */
+  closing?: { accepted: boolean; state?: string; artifact?: string; reasonCode?: string };
+  reason?: string;
+}
+
+/** Registro de un rechazo previo al arranque de una concesión, para que el despachador lo clasifique (D12). */
+export async function recordLaunchRefusal(root: string, grant: string, reason: string, now: Date = new Date()): Promise<void> {
+  await updateState<RunIndex>(root, 'execution-index', (records) => ({
+    ...records,
+    [`refusal-${grant}`]: { run: '', grant, state: 'refused', reason, createdAt: now.toISOString() },
+  }));
 }
 
 /**
@@ -72,6 +104,18 @@ export function taskWithRun(task: string, run: string): string {
   return `${task}\n\nRun id asignado por ai-hub: ${run}. Tu línea de cierre debe llevar run=${run}.`;
 }
 
+/** Destino del contexto canónico para el harness seleccionado (D10, 5.14). */
+export function targetFor(harness: string, input: { target?: string; defaultTarget?: string }): { ok: true; target: string } | { ok: false; reason: 'target_mismatch' | 'unknown_target'; detail: string } {
+  if (isToolId(harness)) {
+    if (input.target !== undefined && input.target !== harness) {
+      return { ok: false, reason: 'target_mismatch', detail: `--target ${input.target} no es el destino del harness seleccionado (${harness}); no se ejecuta nada` };
+    }
+    return { ok: true, target: harness };
+  }
+  const target = input.target ?? input.defaultTarget;
+  return target === undefined ? { ok: false, reason: 'unknown_target', detail: `el harness ${harness} no tiene destino nativo y no se indicó --target` } : { ok: true, target };
+}
+
 export async function executeGrantedRun(input: ExecutionRequestInput, deps: ExecutionDeps): Promise<ExecutionOutcome> {
   const { root, claim } = input;
   const now = input.now ?? new Date();
@@ -79,11 +123,15 @@ export async function executeGrantedRun(input: ExecutionRequestInput, deps: Exec
   if (!grant.ok) {
     return { state: 'refused', reason: grant.reason, detail: grant.detail, run: null };
   }
-  const selection = await selectHarness(deps.declarations, deps.discovery, input.order);
+  const selection = deps.selection ?? (await selectHarness(deps.declarations, deps.discovery, input.order));
   if (selection.selected === null) {
     return { state: 'refused', reason: 'no_eligible_harness', detail: describeNoCandidate(selection.skipped), run: null };
   }
-  const context = await verifyCanonicalContext({ worktree: input.worktreePath, project: input.contextProject, target: input.target }, deps.context);
+  const target = targetFor(selection.selected.id, input);
+  if (!target.ok) {
+    return { state: 'refused', reason: target.reason, detail: target.detail, run: null };
+  }
+  const context = await verifyCanonicalContext({ worktree: input.worktreePath, project: input.contextProject, target: target.target }, deps.context);
   if (!context.ok) {
     return { state: 'refused', reason: context.reason, detail: context.detail, run: null };
   }
@@ -106,13 +154,28 @@ export async function executeGrantedRun(input: ExecutionRequestInput, deps: Exec
       return { state: 'refused', reason: consumed.reason, detail: consumed.detail, run };
     }
     await recordContext(root, run, context.identity, now);
-    await index(root, run, { issue: claim.iid, state: 'running' });
+    await index(root, run, { issue: claim.iid, state: 'running', grant: claim.grantId });
+    let registered: Awaited<ReturnType<NonNullable<ExecutionDeps['afterRegistered']>>>;
+    try {
+      registered = deps.afterRegistered ? await deps.afterRegistered(run) : {};
+    } catch (error) {
+      // D21 y 8.12: el espacio aislado no se preparó (clon, proyección o contexto). Quien lo prepara ya lo borró; el
+      // run queda en un estado terminal clasificable y nunca en `running` sin salida. No se lanza ningún harness.
+      const detail = error instanceof Error ? error.message : String(error);
+      await index(root, run, { state: 'refused', reason: 'workspace_unprepared' });
+      await appendRunEvent(root, { ts: now.toISOString(), run, kind: 'end', reason_code: 'workspace_unprepared' });
+      return { state: 'refused', reason: 'workspace_unprepared', detail, run };
+    }
+    if (registered.index) {
+      await index(root, run, registered.index);
+    }
+    const cwd = registered.cwd ?? input.worktreePath;
     const issue = deps.runIssues ? await ensureRunIssue(deps.runIssues, run, { enabled: deps.runIssues.enabled, title: `Ejecución ${run}`, description: `Run ${run} de la issue #${claim.iid}` }) : null;
     let last: LaunchResult | null = null;
     const outcome = await runWithFallback(
       selection.eligible.map((item) => item.id),
       async (id) => {
-        last = await deps.launch({ harness: id, run, cwd: input.worktreePath, env: harnessEnvironment(run), task: taskWithRun(input.task, run) });
+        last = await deps.launch({ harness: id, run, cwd, env: harnessEnvironment(run), task: taskWithRun(input.task, run) });
         if (last.sessionId) {
           await index(root, run, { harness: id, session: last.sessionId });
         }
@@ -121,7 +184,7 @@ export async function executeGrantedRun(input: ExecutionRequestInput, deps: Exec
     );
     const ts = new Date(now.getTime()).toISOString();
     if (outcome.kind === 'exhausted') {
-      await index(root, run, { state: 'completed' });
+      await index(root, run, { state: 'completed', closing: { accepted: false, reasonCode: 'no_harness_started' } });
       await appendRunEvent(root, { ts, run, kind: 'end', reason_code: 'no_harness_started' });
       return { state: 'exhausted', run, detail: outcome.tried.map((item) => `${item.harness} (${item.reason ?? item.phase})`).join('; ') };
     }
@@ -136,7 +199,13 @@ export async function executeGrantedRun(input: ExecutionRequestInput, deps: Exec
     if (closing.accepted && deps.notes) {
       await postNoteOnce(deps.notes, claim.iid, run, `Ejecución ${run}: ${closing.status.state}${issue && issue.state !== 'disabled' ? ` (issue #${issue.iid})` : ''}`);
     }
-    await index(root, run, { harness: outcome.harness, state: 'completed' });
+    await index(root, run, {
+      harness: outcome.harness,
+      state: 'completed',
+      closing: closing.accepted
+        ? { accepted: true, state: closing.status.state, ...(closing.status.artifact ? { artifact: closing.status.artifact } : {}), ...(closing.status.reasonCode ? { reasonCode: closing.status.reasonCode } : {}) }
+        : { accepted: false, reasonCode: closing.reason },
+    });
     await appendRunEvent(root, { ts, run, kind: 'end', ...(closing.accepted ? { state: closing.status.state } : { reason_code: closing.reason }) });
     return { state: 'completed', run, harness: outcome.harness, accepted: closing.accepted, closing: closing.accepted ? closing.status.state : closing.reason };
   } finally {
@@ -177,22 +246,37 @@ export async function resumeOffer(root: string, run: string, declarations: reado
  * antes del arranque (`resolve`) y no se lanza ningún proceso. Un timeout cancela el árbol completo y, como el proceso
  * ya arrancó en el proyecto, el fallo es incierto (se retiene para reconciliar).
  */
+export interface LauncherOptions {
+  /** `write`: la invocación de escritura medida (ejecución despachada). */
+  mode?: 'read' | 'write';
+  /** Envoltura del proveedor de aislamiento: el binario se resuelve dentro, no en el host. */
+  wrap?: (input: { binary: string; args: string[]; cwd: string }) => { command: string; args: string[] };
+  /** Nombres de `.ai-hub/.env` que se quitan del entorno del harness (5.8). */
+  stripKeys?: readonly string[];
+}
+
 export function processLauncher(
   declarations: readonly HarnessDeclaration[],
   resolveBinary: (binary: string) => Promise<string | null>,
   timeoutMs: number,
+  options: LauncherOptions = {},
 ): Launcher {
   return async ({ harness, cwd, env, task }) => {
     const declaration = declarations.find((item) => item.id === harness);
     if (!declaration || declaration.headless === null) {
       return { phase: 'resolve', ok: false, output: '', reason: 'ejecución sin interfaz no verificada' };
     }
-    const binary = await resolveBinary(declaration.binary);
+    const build = options.mode === 'write' ? declaration.write?.build : declaration.headless.build;
+    if (build === undefined) {
+      return { phase: 'resolve', ok: false, output: '', reason: 'write_unverified' };
+    }
+    const binary = options.wrap ? declaration.binary : await resolveBinary(declaration.binary);
     if (binary === null) {
       return { phase: 'resolve', ok: false, output: '', reason: 'binario ausente' };
     }
     const { runHarnessProcess } = await import('./process.js');
-    const result = await runHarnessProcess({ command: binary, args: declaration.headless.build(task), cwd, env, timeoutMs });
+    const invocation = options.wrap ? options.wrap({ binary, args: build(task), cwd }) : { command: binary, args: build(task) };
+    const result = await runHarnessProcess({ command: invocation.command, args: invocation.args, cwd, env, timeoutMs, ...(options.stripKeys ? { stripKeys: options.stripKeys } : {}) });
     if (!result.started) {
       return { phase: 'resolve', ok: false, output: '', reason: 'el binario no arrancó' };
     }

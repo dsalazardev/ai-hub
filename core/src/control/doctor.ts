@@ -138,3 +138,67 @@ export async function checkControlScripts(input: { home: string; root: string; m
   const stale = findings.some((finding) => finding.kind === 'stale');
   return { id: 'control:scripts', ok: !stale, detail: notes.length > 0 ? notes.join('; ') : `scripts de poll al día (${findings.length})` };
 }
+
+export interface ControlDispatchCheck {
+  id: 'control:dispatch';
+  ok: boolean;
+  detail: string;
+}
+
+/** Dobles inyectables del descubrimiento y del proveedor (pruebas); por defecto, los del host. */
+export interface ControlDispatchDeps {
+  discovery?: import('../runner/discovery.js').DiscoveryDeps;
+  provider?: import('../runner/isolation.js').ProviderHost;
+}
+
+/**
+ * Despacho y aislamiento (issue-driven-orchestration 9.3, D18). Informa `dispatch: disabled` o `enabled since` con el
+ * job, el harness con escritura elegible (o el motivo por harness) y la verificación del proveedor: versiones del
+ * proveedor y del harness, digest de la imagen y piezas de configuración frente a `isolation.json`. Solo consultas
+ * de lectura (versión, digest); nunca ejecuta sondas, no lee valores secretos ni llama al tracker. `null` cuando el
+ * proyecto no declara `manifest.control`.
+ */
+export async function checkControlDispatch(root: string, manifest: ProjectManifest | null, deps: ControlDispatchDeps = {}): Promise<ControlDispatchCheck | null> {
+  if (manifest === null || manifest.control === undefined) {
+    return null;
+  }
+  const dispatch = manifest.control.dispatch;
+  // 9.3: con manifest.control declarado, el despacho apagado se informa siempre (también sin bloque dispatch).
+  if (dispatch === undefined || dispatch.enabled !== true) {
+    return {
+      id: 'control:dispatch',
+      ok: true,
+      detail: `dispatch: disabled (${dispatch === undefined ? 'control.dispatch ausente' : 'control.dispatch.enabled = false'}); no hay reclamos, peticiones ni lanzamientos · se activa con ai-hub control dispatch --enable`,
+    };
+  }
+  const { labelPermit } = await import('./label-policy.js');
+  if (labelPermit(manifest).kind === 'withheld') {
+    return {
+      id: 'control:dispatch',
+      ok: false,
+      detail: 'dispatch: label_update_unprotected — el despacho está activado pero control.labels.mode no es unprotected, así que no reclama, no pide ni lanza nada. Acción: declara control.labels.mode: unprotected o ejecuta ai-hub control dispatch --disable',
+    };
+  }
+  const { ISOLATION_ACTION, dockerHost, isolationStatus } = await import('../runner/isolation.js');
+  const { dispatchHarnessSelection, dispatchJobName } = await import('./dispatch.js');
+  const { hostDiscoveryDeps } = await import('../runner/host.js');
+  const { HARNESS_DECLARATIONS } = await import('../runner/discovery.js');
+  const job = dispatchJobName(profiles(manifest).control, manifest.project.id);
+  const selection = await dispatchHarnessSelection(manifest, deps.discovery ?? hostDiscoveryDeps());
+  if (selection.selected === null) {
+    const reasons = selection.skipped.map((item) => `${item.id} (${item.reason})`).join('; ');
+    return { id: 'control:dispatch', ok: false, detail: `dispatch: no eligible writing harness — ${reasons || 'ninguno declarado'}` };
+  }
+  const harnessId = selection.selected.id;
+  const binary = HARNESS_DECLARATIONS.find((item) => item.id === harnessId)?.binary ?? harnessId;
+  const status = await isolationStatus(root, manifest, deps.provider ?? dockerHost(), { id: harnessId, binary });
+  if (!status.verified) {
+    return { id: 'control:dispatch', ok: false, detail: `dispatch: isolation_unverified (${status.pieces.join(', ')}): ${status.detail}; la verificación la hace ${ISOLATION_ACTION}, doctor no ejecuta sondas` };
+  }
+  const record = status.record;
+  return {
+    id: 'control:dispatch',
+    ok: true,
+    detail: `dispatch: enabled since ${dispatch.since ?? '-'} · job ${job} · harness ${record.harness} ${record.harnessVersion} · proveedor ${record.provider} ${record.providerVersion} verificado · configHash ${record.configHash.slice(0, 12)}`,
+  };
+}

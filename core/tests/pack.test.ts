@@ -97,7 +97,10 @@ describe('published package', () => {
     // control/{root,shell,skill-guard} × 2 en dist, más engine/templates/hermes-advisor/project-SKILL.md;
     // npm pack --dry-run --json: 2123 entradas.
     // +4 (advisor-activation-and-threads): advisor/{author,threads} × 2 en dist; npm pack --dry-run --json: 2127 entradas.
-    expect(pkg.entryCount).toBe(2127);
+    // +26 (issue-driven-orchestration): control/{dispatch,dispatch-effects,dispatch-engine,dispatch-registry,dispatch-task,
+    // dispatch-track,isolation-probe}, delivery/cli y runner/isolation × 2 en dist, más engine/templates/dispatch/ (7) y
+    // engine/templates/hermes/control-dispatch.sh; dist recompilado desde cero, npm pack --dry-run --json: 2153 entradas.
+    expect(pkg.entryCount).toBe(2153);
     expect(paths.some((file) => file.includes('upstream-watch'))).toBe(false);
     expect(paths).toContain('SECURITY.md');
     expect(paths).toEqual(expect.arrayContaining(['engine/templates/env.example', 'engine/templates/gitlab-ci.yml']));

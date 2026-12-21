@@ -1,5 +1,5 @@
 import { loadEngine } from '../engine/engine.js';
-import { openRequests, setRequestStatus } from './requests.js';
+import { openRequests, sanitizeReason, setRequestStatus } from './requests.js';
 import { DeliveryError, ensureAssociation } from '../delivery/association.js';
 import { loadManifestContext, type ProjectManifest } from '../manifest/manifest.js';
 import { ControlConfigError, requireSettings } from './decide.js';
@@ -15,11 +15,12 @@ import {
 } from './ledger.js';
 import { impactOf, renderDetail } from './render.js';
 import { CONFIRM_WORD, confirmationRef, MIN_HASH_PREFIX, parseReply, REPLY_FORMS } from './reply.js';
-import { APPROVED_HASH_MARKER, sealFor } from './tick.js';
+import { approvedHashFrom, sealFor } from './tick.js';
 import { type GitlabTracker, trackerFromHarness, defaultTrackerFetch, type TrackerFetch } from './tracker.js';
 import { LockHeldError } from '../harness/lock.js';
 import { labelPermit, UNPROTECTED_TEXT, withIssueLock, WITHHELD_TEXT, type LabelPermit } from './label-policy.js';
 import { recordConflict } from './ledger.js';
+import { readRegistry, staleRound, updateRegistry } from './dispatch-registry.js';
 
 /**
  * `ai-hub control apply`: aplica una decisión solo con una aprobación humana válida (o preaprobada por el
@@ -70,15 +71,7 @@ function aiLabel(labels: string[]): string | null {
 
 /** Hash aprobado de una issue: solo de notas del propio plano de control (mismo criterio que el tick). */
 async function approvedHash(ctx: Context, iid: number): Promise<string | null> {
-  const botId = await ctx.tracker.currentUserId();
-  let hash: string | null = null;
-  for (const note of await ctx.tracker.issueNotes(iid)) {
-    const found = APPROVED_HASH_MARKER.exec(note.body)?.[1];
-    if (found && botId !== null && note.authorId === botId) {
-      hash = found;
-    }
-  }
-  return hash;
+  return approvedHashFrom(await ctx.tracker.issueNotes(iid), await ctx.tracker.currentUserId());
 }
 
 async function wipLimit(manifest: ProjectManifest): Promise<number> {
@@ -108,7 +101,14 @@ function evidenceLines(decision: Decision, extra: string[]): string[] {
 export async function postDecisionNote(ctx: Context, decision: Decision, extra: string[], approver?: string): Promise<void> {
   const marker = DECISION_MARKER(decision.id);
   const existing = await ctx.tracker.issueNotes(decision.iid);
-  if (existing.some((note) => note.body.includes(marker))) {
+  // Solo cuenta la nota del propio plano de control: una nota humana con el marcador no suprime la del bot. Sin la
+  // identidad del bot no se publica nada: no se podría saber si la nota ya existe (duplicados) ni distinguirla de una
+  // humana; quien llama no declara éxito.
+  const botId = await ctx.tracker.currentUserId();
+  if (botId === null) {
+    throw new ControlConfigError('tracker_identity: el tracker no devuelve la identidad del bot; no se publica la nota');
+  }
+  if (existing.some((note) => note.authorId === botId && note.body.includes(marker))) {
     return;
   }
   await ctx.tracker.postIssueNote(decision.iid, noteBody(decision, extra, approver));
@@ -118,13 +118,72 @@ export async function postDecisionNote(ctx: Context, decision: Decision, extra: 
  * Revalida y ejecuta una decisión. Ningún error deja una escritura parcial reportada como éxito: si el PUT
  * falla, la decisión sigue abierta; si la nota falla tras el PUT, un reintento la publica una sola vez.
  */
+/**
+ * Revalidación de una decisión despachada (D20, 3.7): su ronda debe ser la actual del registro, sin run activo y con
+ * cierre aceptado. Devuelve la rama de la asociación para el sello (D2b) o el motivo de `stale_round`. Una decisión
+ * sin ronda (flujo con marcador) no se toca: sigue usando `--ref` o el árbol de trabajo.
+ */
+async function dispatchedSealRef(ctx: Context, decision: Decision): Promise<{ ref?: string } | { stale: string }> {
+  if (decision.round === undefined) {
+    return ctx.ref ? { ref: ctx.ref } : {};
+  }
+  const registry = await readRegistry(ctx.root);
+  if (!registry.ok) {
+    return { stale: `${registry.reason}: ${registry.detail}` };
+  }
+  const entry = registry.entries.get(decision.iid);
+  const stale = staleRound(entry, decision.round);
+  if (stale !== null) {
+    return { stale };
+  }
+  return entry?.branch ? { ref: entry.branch } : { stale: 'la asociación no tiene rama para sellar' };
+}
+
+/**
+ * Sello de una spec revalidado contra la referencia de la decisión: la evidencia de la nota (con la línea
+ * `approved-hash` que lee el tick) o `seal_mismatch`, registrado como fallo, sin ninguna escritura en el tracker.
+ */
+async function specEvidence(ctx: Context, decision: Decision, ref: string | undefined): Promise<{ ok: true; evidence: string[] } | { ok: false; outcome: ApplyOutcome }> {
+  const seal = await sealFor(ctx.root, decision.feature, ref);
+  if (seal !== decision.hash) {
+    await recordStatus(ctx.root, decision.id, 'failed', ctx.now, { reason: 'seal_mismatch' });
+    return { ok: false, outcome: { code: 1, lines: [`#${decision.iid}: seal_mismatch: el sello actual no coincide con el aprobado; la spec cambió y necesita otra aprobación`] } };
+  }
+  return { ok: true, evidence: [`Sello aprobado (§5): \`${seal}\``, `<!-- ai-hub:approved-hash=${seal} -->`] };
+}
+
+/** `spec-ready → in-dev`: el sello de la rama tiene que ser el hash aprobado que publicó el propio bot. */
+async function devEvidence(ctx: Context, decision: Decision, ref: string | undefined): Promise<{ ok: true; evidence: string[] } | { ok: false; outcome: ApplyOutcome }> {
+  const approved = await approvedHash(ctx, decision.iid);
+  const seal = await sealFor(ctx.root, decision.feature, ref);
+  if (approved === null || seal === null || approved !== seal) {
+    await recordStatus(ctx.root, decision.id, 'failed', ctx.now, { reason: 'seal_mismatch' });
+    return { ok: false, outcome: { code: 1, lines: [`#${decision.iid}: seal_mismatch: el sello no coincide con el hash aprobado (fail-closed); no se pasa a ${IN_DEV}`] } };
+  }
+  return { ok: true, evidence: [`Sello revalidado contra el hash aprobado: \`${seal.slice(0, 12)}…\``] };
+}
+
 async function execute(ctx: Context, decision: Decision, approver: string | undefined): Promise<ApplyOutcome> {
+  // Sin la identidad del bot no se escribe nada: ni etiqueta ni nota (no se podrían deduplicar las notas propias).
+  if ((await ctx.tracker.currentUserId()) === null) {
+    return { code: 1, lines: [`#${decision.iid}: tracker_identity: el tracker no devuelve la identidad del bot; no se escribe nada y la decisión ${decision.id.slice(0, 8)} sigue abierta`] };
+  }
+  const sealRef = await dispatchedSealRef(ctx, decision);
+  if ('stale' in sealRef) {
+    // Sin ninguna escritura: ni etiqueta, ni nota, ni estado de la decisión.
+    return { code: 1, lines: [`#${decision.iid}: stale_round: ${sealRef.stale}; no se aplica la decisión ${decision.id.slice(0, 8)}`] };
+  }
   const issue = await ctx.tracker.issue(decision.iid);
   const current = aiLabel(issue.labels);
   if (decision.status === 'approved' && current === decision.to) {
     // Reintento tras "PUT hecho y nota fallida": la etiqueta ya es la de esta decisión. No se vuelve a
-    // escribir la etiqueta ni se anula la decisión; se completa la nota (una sola, por su marcador).
-    await postDecisionNote(ctx, decision, evidenceLines(decision, []), approver ?? decision.approver);
+    // escribir la etiqueta ni se anula la decisión; se revalida el sello y se completa la nota con la misma evidencia
+    // que la escritura original (una sola, por su marcador), incluida la línea approved-hash de una spec.
+    const retried = decision.kind === 'spec-approval' ? await specEvidence(ctx, decision, sealRef.ref) : decision.to === IN_DEV ? await devEvidence(ctx, decision, sealRef.ref) : { ok: true as const, evidence: [] };
+    if (!retried.ok) {
+      return retried.outcome;
+    }
+    await postDecisionNote(ctx, decision, evidenceLines(decision, retried.evidence), approver ?? decision.approver);
     await recordStatus(ctx.root, decision.id, 'applied', ctx.now, (approver ?? decision.approver) ? { approver: approver ?? decision.approver } : {});
     return { code: 0, lines: [`[ai-hub] aplicado #${decision.iid}: ${decision.from ?? '-'} -> ${decision.to} (decision ${decision.id.slice(0, 8)}; nota completada en el reintento)`] };
   }
@@ -134,12 +193,11 @@ async function execute(ctx: Context, decision: Decision, approver: string | unde
   }
   const evidence: string[] = [];
   if (decision.kind === 'spec-approval') {
-    const seal = await sealFor(ctx.root, decision.feature, ctx.ref);
-    if (seal !== decision.hash) {
-      await recordStatus(ctx.root, decision.id, 'failed', ctx.now, { reason: 'seal_mismatch' });
-      return { code: 1, lines: [`#${decision.iid}: el sello actual no coincide con el aprobado; la spec cambió y necesita otra aprobación`] };
+    const checked = await specEvidence(ctx, decision, sealRef.ref);
+    if (!checked.ok) {
+      return checked.outcome;
     }
-    evidence.push(`Sello aprobado (§5): \`${seal}\``, `<!-- ai-hub:approved-hash=${seal} -->`);
+    evidence.push(...checked.evidence);
   }
   if (decision.to === IN_DEV) {
     const others = (await ctx.tracker.issuesWithLabel(IN_DEV)).filter((item) => item.iid !== decision.iid);
@@ -150,13 +208,11 @@ async function execute(ctx: Context, decision: Decision, approver: string | unde
         lines: [`#${decision.iid}: WIP lleno (${others.length}/${limit} en ${IN_DEV}: ${others.map((item) => `#${item.iid}`).join(', ')}); la decisión sigue pendiente`],
       };
     }
-    const approved = await approvedHash(ctx, decision.iid);
-    const seal = await sealFor(ctx.root, decision.feature, ctx.ref);
-    if (approved === null || seal === null || approved !== seal) {
-      await recordStatus(ctx.root, decision.id, 'failed', ctx.now, { reason: 'seal_mismatch' });
-      return { code: 1, lines: [`#${decision.iid}: el sello no coincide con el hash aprobado (fail-closed); no se pasa a ${IN_DEV}`] };
+    const checked = await devEvidence(ctx, decision, sealRef.ref);
+    if (!checked.ok) {
+      return checked.outcome;
     }
-    evidence.push(`Sello revalidado contra el hash aprobado: \`${seal.slice(0, 12)}…\``);
+    evidence.push(...checked.evidence);
   }
   const permit = labelPermit(ctx.manifest);
   if (permit.kind === 'withheld') {
@@ -324,10 +380,10 @@ export async function applyReply(root: string, text: string, approver: string | 
   if (requestCandidates.length === 1) {
     const request = requestCandidates[0];
     if (reply.verb === 'detalle') {
-      return { code: 0, lines: [`#${reply.iid}: petición ${request.id.slice(0, 8)}: «${request.summary}»; efectos ${request.effects.join(', ')}; base ${request.base.slice(0, 12)}; caduca ${request.expiresAt}`] };
+      return { code: 0, lines: [`#${reply.iid}: petición ${request.id.slice(0, 8)}: «${request.summary}»; efectos ${request.effects.join(', ')}; base ${request.base.slice(0, 12)}; caduca ${request.expiresAt}; hash ${request.id.slice(0, MIN_HASH_PREFIX)} (aprobar ${reply.iid} ${request.id.slice(0, MIN_HASH_PREFIX)})`] };
     }
     // Una concesión nunca mueve etiquetas: solo cambia el registro de concesiones.
-    await setRequestStatus(root, request.id, reply.verb === 'aprobar' ? 'approved' : 'rejected', approver, now);
+    await setRequestStatus(root, request.id, reply.verb === 'aprobar' ? 'approved' : 'rejected', approver, now, reply.verb === 'rechazar' ? reply.reason : undefined);
     return {
       code: 0,
       lines: [
@@ -347,6 +403,17 @@ export async function applyReply(root: string, text: string, approver: string | 
   }
   if (reply.verb === 'rechazar') {
     await recordStatus(root, decision.id, 'rejected', now, { approver, reason: 'human_rejected' });
+    if (decision.kind === 'spec-approval' && reply.reason) {
+      // issue-driven-orchestration D20: el motivo saneado del rechazo de una spec despachada es evidencia de la ronda
+      // siguiente; el registro de decisiones solo guarda el código.
+      const reason = sanitizeReason(reply.reason);
+      await updateRegistry(root, (entries) => {
+        const entry = entries.get(decision.iid);
+        if (entry !== undefined) {
+          entries.set(decision.iid, { ...entry, rejection: reason, updatedAt: now.toISOString() });
+        }
+      });
+    }
     return { code: 0, lines: [`#${reply.iid}: decisión ${decision.id.slice(0, 8)} rechazada; la etiqueta no cambia`] };
   }
   return guarded(await replyContext(root, manifest, settings, now, options), decision, approver);
@@ -388,8 +455,8 @@ export async function applyPreapproved(root: string, options: ApplyOptions = {})
   let code = 0;
   const barrierText = describeBarrier(await ledgerBarrier(root));
   if (barrierText !== null) {
-    lines.push(`registro de decisiones detenido: ${barrierText}`);
-    code = 1;
+    // R-025: con una barrera del registro no se aplica ninguna decisión preaprobada (fail-closed); se explica y sale 1.
+    return { code: 1, lines: [`registro de decisiones detenido: ${barrierText}; no se aplica ninguna decisión preaprobada`] };
   }
   for (const decision of (await readDecisions(root)).values()) {
     if (decision.kind !== 'preapproved' || decision.status !== 'approved' || Date.parse(decision.expiresAt) <= ctx.now.getTime()) {
@@ -432,8 +499,24 @@ export async function expireDecisions(root: string, options: ApplyOptions = {}):
       continue;
     }
     const once = async (): Promise<void> => {
+      if ((await ctx.tracker.currentUserId()) === null) {
+        // Sin identidad del bot no se escribe la etiqueta ni la nota: la caducidad se reintenta en el siguiente poll.
+        lines.push(`#${decision.iid}: tracker_identity: el tracker no devuelve la identidad del bot; la caducidad de ${decision.id.slice(0, 8)} no se aplica todavía`);
+        code = 1;
+        return;
+      }
       const issue = await ctx.tracker.issue(decision.iid);
       const current = aiLabel(issue.labels);
+      const block: Decision = { ...decision, to: BLOCKED };
+      if (current === BLOCKED && decision.from !== BLOCKED && decision.reason === 'approval_expired') {
+        // Reintento tras "etiqueta escrita y nota fallida": el registro dice que el bot iba a escribir el bloqueo, así
+        // que se completa la nota (una sola) y se registra la caducidad. Un ai::blocked puesto por una persona no
+        // lleva ese motivo y sigue el camino de etiqueta cambiada.
+        await postDecisionNote(ctx, block, ['Motivo: `approval_expired` (nadie respondió antes de la caducidad).']);
+        await recordStatus(root, decision.id, 'expired', now, { reason: 'approval_expired' });
+        lines.push(`[ai-hub] #${decision.iid}: caducidad de ${decision.id.slice(0, 8)} completada (approval_expired)`);
+        return;
+      }
       if (current !== decision.from) {
         const reason = permit.kind === 'unprotected' ? 'label_conflict' : 'label_changed';
         if (permit.kind === 'unprotected') {
@@ -442,7 +525,9 @@ export async function expireDecisions(root: string, options: ApplyOptions = {}):
         await recordStatus(root, decision.id, 'superseded', now, { reason });
         return;
       }
-      const block: Decision = { ...decision, to: BLOCKED };
+      // El motivo se registra antes de escribir la etiqueta (la decisión sigue abierta): es la prueba de que un
+      // ai::blocked posterior sin nota lo escribió este plano de control.
+      await recordStatus(root, decision.id, decision.status, now, { reason: 'approval_expired' });
       await ctx.tracker.moveLabel(decision.iid, BLOCKED, issue.labels.filter((label) => label.startsWith('ai::') && label !== BLOCKED));
       await postDecisionNote(ctx, block, ['Motivo: `approval_expired` (nadie respondió antes de la caducidad).']);
       await recordStatus(root, decision.id, 'expired', now, { reason: 'approval_expired' });

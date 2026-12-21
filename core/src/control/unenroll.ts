@@ -5,6 +5,7 @@ import { loadManifestContext } from '../manifest/manifest.js';
 import { HermesNotFoundError, HermesVersionError, hermesHome, resolveHermes, supportsCronPause, type HermesCli, type ResolverHost } from './hermes.js';
 import { MANAGED_MARK } from './scripts.js';
 import { LEGACY_HOST_NAMES, advisorSkillName, profiles, projectHostNames, type ProfileRole } from './profiles.js';
+import { dispatchJobName, dispatchScriptName } from './dispatch.js';
 
 /**
  * `ai-hub control unenroll` (named-hermes-profiles, host-profiles › Retiring is part of the installation): retira de
@@ -41,6 +42,11 @@ export interface ProjectPair {
   skill?: string;
   /** El par heredado comparte nombres entre proyectos: sin su script no hay prueba de la raíz y el job no se toca. */
   shared?: boolean;
+  /**
+   * El job lleva el id del proyecto en su nombre (despacho): sin su script se retira igual, porque el despacho pudo
+   * desactivarse y su script borrarse después de enrolar, y el job no debe quedar activo.
+   */
+  projectJob?: boolean;
 }
 
 /** Comandos manuales de limpieza: pause verificado desde Hermes 0.23.4 (harden 2.5); el borrado, sin verificar. */
@@ -118,12 +124,28 @@ export async function runUnenroll(root: string, options: UnenrollOptions): Promi
   };
 
   // named-hermes-profiles 7.2: el par de este proyecto siempre; el heredado solo con --legacy (y si es de esta raíz).
-  const pairs: ProjectPair[] = [projectHostNames(control, manifest.project.id, pollJob), ...(options.legacy ? [legacyPair(pollJob)] : [])];
+  // issue-driven-orchestration 9.3: el script y el job de despacho del proyecto, siempre: un despacho desactivado
+  // después de enroll, o con el script ya borrado, también se retira.
+  const dispatchPair: ProjectPair = { script: dispatchScriptName(manifest.project.id), job: dispatchJobName(control, manifest.project.id), projectJob: true };
+  const pairs: ProjectPair[] = [
+    projectHostNames(control, manifest.project.id, pollJob),
+    dispatchPair,
+    ...(options.legacy ? [legacyPair(pollJob)] : []),
+  ];
   for (const pair of pairs) {
     const file = path.join(scripts, pair.script);
     const recorded = await recordedRepo(file);
     if (recorded === null) {
       lines.push(`[ausente] ${pair.script}: no existe en ${scripts}`);
+      if (pair.projectJob && (await listed(cli, control, 'cron', pair.job))) {
+        const pausedOk = supportsCronPause(cli.version) ? await run(['-p', control, 'cron', 'pause', pair.job], `job ${pair.job} en pausa`) : true;
+        const removed = await run(['-p', control, 'cron', 'remove', pair.job], `job ${pair.job} borrado`);
+        if (!removed && !dry) {
+          lines.push(`  el borrado del job no está verificado en este Hermes; ${pausedOk && supportsCronPause(cli.version) ? 'queda en pausa' : 'sigue activo'}: ${manualCleanup(control, pair.job)}`);
+          failed = failed || !pausedOk || !supportsCronPause(cli.version);
+        }
+        continue;
+      }
       if (pair.shared) {
         // Sin el script no se sabe de qué raíz es el job heredado: se nombra y no se toca.
         if (await listed(cli, control, 'cron', pair.job)) {

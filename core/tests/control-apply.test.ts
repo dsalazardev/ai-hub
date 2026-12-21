@@ -209,6 +209,61 @@ describe('fase 3 — caducidad (3.6)', () => {
   });
 });
 
+describe('12.12 — caducidad: nota fallida, bloqueo humano e identidad del bot', () => {
+  async function expiring(): Promise<{ gitlab: FakeGitlab; id: string }> {
+    await h.consumer();
+    await h.feature('001-alpha');
+    await h.status('001-alpha', 'CONVERGED');
+    const gitlab = fakeGitlab([issue(7, '001-alpha', 'ai::in-dev')]);
+    await runDecide(h.root, { online: true, trackerFetch: gitlab.fetch, now: NOW });
+    const id = [...(await readDecisions(h.root)).keys()][0];
+    h.use(gitlab, new Date(NOW.getTime() + 25 * 3_600_000));
+    return { gitlab, id };
+  }
+
+  it('etiqueta escrita y nota fallida: el siguiente expire completa una sola nota y registra expired', async () => {
+    const { gitlab, id } = await expiring();
+    gitlab.failNext({ method: 'POST', path: /\/notes$/ }, 'network');
+    const first = await h.cli(['control', 'expire']);
+    expect(first.code).not.toBe(0);
+    expect(gitlab.issues.get(7)?.labels).toEqual(['ai::blocked']);
+    expect(gitlab.issues.get(7)?.notes).toEqual([]);
+    const retry = await h.cli(['control', 'expire']);
+    expect(retry.code, retry.err).toBe(0);
+    expect(retry.out).toContain('completada (approval_expired)');
+    const notes = gitlab.issues.get(7)?.notes ?? [];
+    expect(notes.filter((note) => note.body.includes(`ai-hub:decision=${id}`))).toHaveLength(1);
+    expect(notes[0].body).toContain('approval_expired');
+    expect((await readDecisions(h.root)).get(id)?.status).toBe('expired');
+    expect(writes(gitlab.requests).filter((request) => request.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('una persona puso ai::blocked antes de caducar: superseded, sin nota de caducidad del bot', async () => {
+    const { gitlab, id } = await expiring();
+    gitlab.issues.get(7)!.labels = ['ai::blocked'];
+    const result = await h.cli(['control', 'expire']);
+    expect(result.code, result.err).toBe(0);
+    expect(gitlab.issues.get(7)?.notes).toEqual([]);
+    expect((await readDecisions(h.root)).get(id)?.status).toBe('superseded');
+  });
+
+  it('sin identidad del bot: ni etiqueta ni nota, sale 1 y la decisión sigue abierta', async () => {
+    const { gitlab, id } = await expiring();
+    const original = gitlab.fetch;
+    h.use(
+      { ...gitlab, fetch: async (url, init) => (new URL(url).pathname === '/api/v4/user' ? { status: 200, json: async () => ({}), headers: { get: () => null } } : original(url, init)) } as FakeGitlab,
+      new Date(NOW.getTime() + 25 * 3_600_000),
+    );
+    gitlab.requests.length = 0;
+    const result = await h.cli(['control', 'expire']);
+    expect(result.code).toBe(1);
+    expect(result.out + result.err).toContain('tracker_identity');
+    expect(writes(gitlab.requests)).toEqual([]);
+    expect(gitlab.issues.get(7)?.labels).toEqual(['ai::in-dev']);
+    expect((await readDecisions(h.root)).get(id)?.status).toBe('pending');
+  });
+});
+
 describe('fase 4 — notas de evidencia (4.1)', () => {
   it('one note per decision; after "PUT done, note failed" the retry neither supersedes nor duplicates', async () => {
     const { gitlab, id } = await published();

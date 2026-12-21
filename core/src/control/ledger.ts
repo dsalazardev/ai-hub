@@ -39,6 +39,8 @@ export interface Decision {
   status: DecisionStatus;
   approver?: string;
   reason?: string;
+  /** Ronda de autoría de una issue del registro de despacho (D20); ausente en el flujo con marcador. */
+  round?: number;
   updatedAt: string;
 }
 
@@ -288,7 +290,8 @@ export function openDecisionsFor(decisions: Map<string, Decision>, iid: number):
 }
 
 /** Id determinista: mismo contenido, mismo id (D1). */
-export function decisionId(input: Pick<Decision, 'kind' | 'iid' | 'from' | 'to' | 'state' | 'source' | 'seal'>): string {
-  const canon = JSON.stringify([input.kind, input.iid, input.from, input.to, input.state, input.source, input.seal]);
+export function decisionId(input: Pick<Decision, 'kind' | 'iid' | 'from' | 'to' | 'state' | 'source' | 'seal'> & { round?: number }): string {
+  // La ronda solo entra en las decisiones despachadas: los ids del flujo con marcador no cambian.
+  const canon = JSON.stringify([input.kind, input.iid, input.from, input.to, input.state, input.source, input.seal, ...(input.round !== undefined ? [input.round] : [])]);
   return createHash('sha256').update(canon, 'utf8').digest('hex');
 }

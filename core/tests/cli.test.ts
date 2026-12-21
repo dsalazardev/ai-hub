@@ -46,7 +46,7 @@ async function seeded(): Promise<void> {
 }
 
 describe('dispatch', () => {
-  it('help lists exactly the 32 commands', async () => {
+  it('help lists exactly the 33 commands', async () => {
     const result = await cli(['help']);
     expect(result.code).toBe(0);
     const expected = [
@@ -76,6 +76,7 @@ describe('dispatch', () => {
       'runs',
       'locks',
       'orchestrate',
+      'delivery',
       'captures',
       'control',
       'advisor',
@@ -89,8 +90,8 @@ describe('dispatch', () => {
       expect(result.out).toContain(name);
     }
     const rows = result.out.split('\n').filter((line) => /^ {2}[a-z]+ {2,}/.test(line));
-    // tracker-project-path: +1 (`tracker set-project`).
-    expect(rows).toHaveLength(33);
+    // tracker-project-path: +1 (`tracker set-project`). issue-driven-orchestration: +1 (`delivery`).
+    expect(rows).toHaveLength(34);
   });
 
   it('unknown commands exit 2 and no arguments exit 2', async () => {
