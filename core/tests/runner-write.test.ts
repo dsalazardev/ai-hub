@@ -4,8 +4,8 @@ import path from 'node:path';
 import { HARNESS_DECLARATIONS, selectHarness, type DiscoveryDeps, type HarnessDeclaration } from '../src/runner/discovery.js';
 
 /**
- * issue-driven-orchestration 1.5: la invocación con escritura se declara solo donde se midió (Claude Code 2.1.351,
- * findings 2.6 bis). Una etapa que escribe descarta con `write_unverified` a todo harness sin ella; la invocación de
+ * issue-driven-orchestration 1.5: la invocación con escritura se declara solo donde se midió (Claude Code 2.1.351 y
+ * 2.1.353, findings 2.6 bis y 2.6 quater). Una etapa que escribe descarta con `write_unverified` a todo harness sin ella; la invocación de
  * solo lectura no cambia. Dobles de descubrimiento: ningún harness real.
  */
 
@@ -52,10 +52,19 @@ describe('1.5 — invocación con escritura solo donde se midió', () => {
     ]);
   });
 
-  it('la escritura se juzga con su rango medido: 2.1.330 no escribe', async () => {
-    const selection = await selectHarness(HARNESS_DECLARATIONS, host({ claude: '2.1.330 (Claude Code)' }), ['claude'], 'write');
-    expect(selection.selected).toBeNull();
-    expect(selection.skipped[0].reason).toContain('fuera del rango 2.1.351–2.1.351');
+  it('Claude Code 2.1.353 (extremo medido en 2.6 quater) es elegible para escribir', async () => {
+    const selection = await selectHarness(HARNESS_DECLARATIONS, host({ claude: '2.1.353 (Claude Code)' }), ['claude'], 'write');
+    expect(selection.selected?.id).toBe('claude');
+    expect(selection.selected?.version).toBe('2.1.353');
+    expect(selection.skipped).toEqual([]);
+  });
+
+  it('la escritura se juzga con su rango medido: 2.1.330 y 2.1.354 no escriben', async () => {
+    for (const version of ['2.1.330', '2.1.354']) {
+      const selection = await selectHarness(HARNESS_DECLARATIONS, host({ claude: `${version} (Claude Code)` }), ['claude'], 'write');
+      expect(selection.selected).toBeNull();
+      expect(selection.skipped[0].reason).toContain('fuera del rango 2.1.351–2.1.353');
+    }
   });
 
   it('argumentos de escritura medidos: acceptEdits, Bash solo para Spec Kit y git add/commit/status, nunca push; la lectura no cambia', () => {
@@ -63,8 +72,17 @@ describe('1.5 — invocación con escritura solo donde se midió', () => {
     const write = claude.write!.build('TAREA');
     expect(write.slice(0, 4)).toEqual(['-p', 'TAREA', '--permission-mode', 'acceptEdits']);
     expect(write).toContain('Bash(git commit:*)');
-    expect(write.join(' ')).not.toMatch(/push|bypassPermissions|dangerously/);
+    // 2.6 ter/quater: en Windows, 2.1.353 elige PowerShell si está disponible; se deshabilita para forzar Bash.
+    const disallowed = write.indexOf('--disallowedTools');
+    expect(disallowed).toBeGreaterThan(write.indexOf('--allowedTools'));
+    expect(write.slice(disallowed, disallowed + 2)).toEqual(['--disallowedTools', 'PowerShell']);
+    expect(write.slice(-2)).toEqual(['--output-format', 'json']);
+    expect(write.filter((arg) => /PowerShell\(/.test(arg))).toEqual([]);
+    expect(claude.write!.args).toEqual(claude.write!.build('<tarea>'));
+    expect(write.join(' ')).not.toMatch(/push|bypassPermissions|dangerously|ai-hub/);
+    expect(claude.write!.range).toEqual({ min: '2.1.351', max: '2.1.353' });
     expect(claude.write!.evidence).toContain('2.6 bis');
+    expect(claude.write!.evidence).toContain('2.6 quater');
     expect(claude.headless!.build('TAREA')).toEqual(['-p', 'TAREA', '--output-format', 'json']);
     expect(claude.version.range).toEqual({ min: '2.1.330', max: '2.1.330' });
     for (const id of ['codex', 'opencode']) {

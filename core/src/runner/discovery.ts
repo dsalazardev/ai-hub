@@ -70,18 +70,21 @@ function jsonLines(stdout: string): Array<Record<string, unknown>> {
 }
 
 const EVIDENCE_26 = '.planning/findings.md › Hito 2 › 2.6 (2026-11-24)';
-const EVIDENCE_26_BIS = '.planning/findings.md › Hito 2 › 2.6 bis (2026-12-17)';
+const EVIDENCE_WRITE = '.planning/findings.md › Hito 2 › 2.6 bis (2.1.351, 2026-12-17), 2.6 ter y 2.6 quater (2.1.353, 2026-12-21); 2.1.352 no se midió por separado';
 
 /**
- * Escritura medida de Claude Code 2.1.351 (2.6 bis): `acceptEdits` concede Write/Edit; Bash solo para los scripts de
- * Spec Kit y `git add`/`commit`/`status`. `git push` no se concede (la medición lo vio denegado).
+ * Escritura medida de Claude Code en sus dos extremos, 2.1.351 (2.6 bis) y 2.1.353 (2.6 quater); 2.1.352 no se midió
+ * por separado. `acceptEdits` concede Write/Edit; Bash solo para los scripts de Spec Kit y `git add`/`commit`/`status`.
+ * `git push` no se concede (las dos mediciones lo vieron denegado). En Windows, 2.1.353 elige la herramienta PowerShell,
+ * que esta lista no cubre (2.6 ter): se deshabilita para que los comandos pasen por Bash (2.6 quater).
  */
 const CLAUDE_WRITE_TOOLS = ['Bash(bash .specify/scripts/bash/*)', 'Bash(.specify/scripts/bash/*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git status:*)'];
+const CLAUDE_WRITE_DISALLOWED = ['--disallowedTools', 'PowerShell'];
 
 /**
  * Declaraciones por harness y versión (2.6, D-31). Solo lo medido: el rango de versiones se cierra en la versión
  * medida; la ejecución sin interfaz usa los argumentos medidos, de solo lectura. La escritura se declara aparte (`write`)
- * y solo donde se midió (2.6 bis: Claude Code 2.1.351). Una verificación de un harness no habilita a otro.
+ * y solo donde se midió (2.6 bis y 2.6 quater: Claude Code 2.1.351 y 2.1.353). Una verificación de un harness no habilita a otro.
  */
 export const HARNESS_DECLARATIONS: readonly HarnessDeclaration[] = [
   {
@@ -109,10 +112,11 @@ export const HARNESS_DECLARATIONS: readonly HarnessDeclaration[] = [
       evidence: EVIDENCE_26,
     },
     write: {
-      args: ['-p', '<tarea>', '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, '--output-format', 'json'],
-      evidence: EVIDENCE_26_BIS,
-      range: { min: '2.1.351', max: '2.1.351' },
-      build: (task) => ['-p', task, '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, '--output-format', 'json'],
+      args: ['-p', '<tarea>', '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, ...CLAUDE_WRITE_DISALLOWED, '--output-format', 'json'],
+      evidence: EVIDENCE_WRITE,
+      // Extremos medidos: 2.1.351 y 2.1.353; la intermedia 2.1.352 queda dentro sin medición propia.
+      range: { min: '2.1.351', max: '2.1.353' },
+      build: (task) => ['-p', task, '--permission-mode', 'acceptEdits', '--allowedTools', ...CLAUDE_WRITE_TOOLS, ...CLAUDE_WRITE_DISALLOWED, '--output-format', 'json'],
     },
   },
   {

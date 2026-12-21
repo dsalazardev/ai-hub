@@ -12,8 +12,8 @@ import { ensureRunIssue, lockWorktree, postNoteOnce, runWithFallback, type Attem
  * canónico verificado → run id → lock del worktree → consumo exclusivo de la concesión → registro del run → arranque
  * con fallback solo antes del arranque → cierre vinculado al run, o retención para reconciliar. Cada paso es un
  * componente probado por separado; aquí se encadenan. El lanzador es inyectable: el real solo arranca un harness con
- * una invocación sin interfaz declarada desde una medición (2.6: lectura de Claude Code y Codex; 2.6 bis: escritura de
- * Claude Code 2.1.351). Una ejecución despachada (issue-driven-orchestration) usa además la invocación de escritura,
+ * una invocación sin interfaz declarada desde una medición (2.6: lectura de Claude Code y Codex; 2.6 bis y 2.6 quater:
+ * escritura de Claude Code 2.1.351 y 2.1.353). Una ejecución despachada (issue-driven-orchestration) usa además la invocación de escritura,
  * corre dentro del proveedor de aislamiento verificado y recibe el task file por `--task-file-consume`.
  */
 
